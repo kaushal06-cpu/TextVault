@@ -74,13 +74,24 @@ function highlightLine(line: string, format: OutputFormat) {
   return <span>{line.length > 260 ? `${line.slice(0, 260)}…` : line}</span>;
 }
 
+const MAX_VIEWER_CHARS = 1_500_000;
+const EXCERPT_HEAD_CHARS = 100_000;
+const EXCERPT_TAIL_CHARS = 20_000;
+
 export function VirtualizedTextViewer({ text, format, height = 420 }: VirtualizedTextViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [query, setQuery] = useState('');
   const [wrap, setWrap] = useState(false);
 
-  const lines = useMemo(() => text.split('\n'), [text]);
+  const isTruncatedView = text.length > MAX_VIEWER_CHARS;
+  const viewText = useMemo(() => {
+    if (!isTruncatedView) return text;
+    const omitted = text.length - EXCERPT_HEAD_CHARS - EXCERPT_TAIL_CHARS;
+    return `${text.slice(0, EXCERPT_HEAD_CHARS)}\n\n… [${omitted.toLocaleString()} characters hidden from inline preview to keep your browser responsive — full output is preserved for Download & Verify] …\n\n${text.slice(-EXCERPT_TAIL_CHARS)}`;
+  }, [text, isTruncatedView]);
+
+  const lines = useMemo(() => viewText.split('\n'), [viewText]);
   const totalMatches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
@@ -112,7 +123,7 @@ export function VirtualizedTextViewer({ text, format, height = 420 }: Virtualize
         <div className="flex items-center gap-2 text-xs text-[var(--text-subtle)] font-mono-data">
           <span>{format.toUpperCase()}</span>
           <span aria-hidden="true">·</span>
-          <span>{lines.length.toLocaleString()} lines</span>
+          <span>{isTruncatedView ? 'Preview excerpt' : `${lines.length.toLocaleString()} lines`}</span>
           <span aria-hidden="true">·</span>
           <span>{text.length.toLocaleString()} chars</span>
         </div>

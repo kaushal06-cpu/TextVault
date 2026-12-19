@@ -1,5 +1,6 @@
 import { base64ToBytes, bytesToBase64, isSafeHttpUrl } from './bytes';
 import { detectCategory, detectMagicBytes, parsePackageText, sha256Hex } from './codec';
+import { checkBinaryIntegrity, checkMarkupIntegrity, type IntegrityResult } from './integrity';
 import { getExtensionEntry, languageTagToFileMeta, mimeToExtension } from './mime';
 import { detectGenerationBrief, type GenerationBrief } from './videoBrief';
 import type { FileCategory, OutputFormat, VaultPackage } from '../types/vault';
@@ -37,6 +38,8 @@ export interface ImportCandidate {
   remoteUrl?: string;
   /** Parsed storyboard brief when kind is generation-brief. */
   brief?: GenerationBrief;
+  /** Binary/markup integrity diagnostics (truncation, missing end markers, cutoff hint). */
+  integrity?: IntegrityResult;
 }
 
 export interface JsonFieldOption {
@@ -53,12 +56,57 @@ export interface ImportDetectionResult {
   errorMessage?: string;
 }
 
-const DATA_URL_RE = /data:([a-zA-Z0-9.+/-]+)(?:;[a-zA-Z0-9_=-]+)*(;base64)?,([A-Za-z0-9+/=_%.,!~*'():@&$\-]+)/;
+const HUGE_INPUT_THRESHOLD = 2_000_000;
+
+function isDataUrlChar(code: number): boolean {
+  // A-Z a-z 0-9 + / = _ % . , ! ~ * ' ( ) : @ & $ - ;
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 || code === 47 || code === 61 || code === 95 || code === 37 ||
+    code === 46 || code === 44 || code === 33 || code === 126 || code === 42 ||
+    code === 39 || code === 40 || code === 41 || code === 58 || code === 64 ||
+    code === 38 || code === 36 || code === 45 || code === 59
+  );
+}
+
+/** Backtracking-free O(n) scanner for the first embedded data: URL in arbitrary text. */
+function extractFirstDataUrl(text: string): string | null {
+  let from = 0;
+  while (from < text.length) {
+    const start = text.indexOf('data:', from);
+    if (start < 0) return null;
+    const comma = text.indexOf(',', start + 5);
+    if (comma < 0 || comma - start > 128) {
+      from = start + 5;
+      continue;
+    }
+    const header = text.slice(start + 5, comma);
+    if (!header.includes('/')) {
+      from = start + 5;
+      continue;
+    }
+    let end = comma + 1;
+    while (end < text.length && isDataUrlChar(text.charCodeAt(end))) {
+      end += 1;
+    }
+    if (end > comma + 1) {
+      return text.slice(start, end);
+    }
+    from = comma + 1;
+  }
+  return null;
+}
 
 /** Remove BOM, normalize smart quotes, and unwrap leading/trailing prose or code fences. */
 export function cleanLenientText(input: string): string {
-  return input
-    .replace(/^\uFEFF/, '')
+  const withoutBom = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
+  // Skip global smart-quote replacement on multi-MB strings to avoid doubling RAM.
+  if (withoutBom.length > HUGE_INPUT_THRESHOLD) {
+    return withoutBom.trim();
+  }
+  return withoutBom
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2018\u2019]/g, "'")
     .trim();
@@ -66,12 +114,23 @@ export function cleanLenientText(input: string): string {
 
 /** Remove trailing commas outside string literals so lenient AI-generated JSON parses cleanly. */
 function stripTrailingCommas(json: string): string {
+  if (json.length > HUGE_INPUT_THRESHOLD) return json;
   return json.replace(/,\s*([}\]])/g, '$1');
 }
 
 function tryParseJsonLenient(input: string): unknown | undefined {
   const cleaned = cleanLenientText(input);
   if (!cleaned) return undefined;
+
+  // Fast path for huge strings (e.g. multi-MB video archives): never duplicate the string 4–6 times.
+  if (cleaned.length > HUGE_INPUT_THRESHOLD) {
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      return undefined;
+    }
+  }
+
   const attempts: string[] = [cleaned, stripTrailingCommas(cleaned)];
 
   // Extract fenced JSON block if present
@@ -594,15 +653,17 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
 
   const candidates: ImportCandidate[] = [];
 
-  // 1. Try TextVault package (strict first, then lenient stripped-fence / outer-brace JSON)
+  // 1. Try TextVault package (strict first, then lenient stripped-fence / outer-brace JSON for smaller inputs)
   const tvAttempts: string[] = [cleaned];
-  const fenceMatch = cleaned.match(/```(?:json|yaml|yml|md|markdown|txt|text)?\s*\r?\n([\s\S]*?)```/);
-  if (fenceMatch) tvAttempts.push(fenceMatch[1].trim());
-  const braceStart = cleaned.indexOf('{');
-  const braceEnd = cleaned.lastIndexOf('}');
-  if (braceStart >= 0 && braceEnd > braceStart) {
-    const slice = cleaned.slice(braceStart, braceEnd + 1);
-    tvAttempts.push(slice, stripTrailingCommas(slice));
+  if (cleaned.length <= HUGE_INPUT_THRESHOLD) {
+    const fenceMatch = cleaned.match(/```(?:json|yaml|yml|md|markdown|txt|text)?\s*\r?\n([\s\S]*?)```/);
+    if (fenceMatch) tvAttempts.push(fenceMatch[1].trim());
+    const braceStart = cleaned.indexOf('{');
+    const braceEnd = cleaned.lastIndexOf('}');
+    if (braceStart >= 0 && braceEnd > braceStart) {
+      const slice = cleaned.slice(braceStart, braceEnd + 1);
+      tvAttempts.push(slice, stripTrailingCommas(slice));
+    }
   }
 
   for (const attempt of tvAttempts) {
@@ -637,38 +698,46 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
   if (cleaned.startsWith('data:')) {
     const decoded = decodeDataUrl(cleaned);
     if (decoded) {
+      const integrity = checkBinaryIntegrity(decoded.bytes, decoded.mimeType, rawInput.length);
       candidates.push({
         id: 'data-url-direct',
         kind: 'data-url',
         label: `Data URL (${decoded.extension.toUpperCase()})`,
-        sourceDetail: `MIME ${decoded.mimeType}`,
-        confidence: 'high',
+        sourceDetail: integrity.truncated
+          ? `MIME ${decoded.mimeType} · Incomplete / truncated payload`
+          : `MIME ${decoded.mimeType}`,
+        confidence: integrity.truncated ? 'low' : 'high',
         filename: makeFilename('decoded-file', decoded.extension),
         extension: decoded.extension,
         mimeType: decoded.mimeType,
         category: detectCategory(`file.${decoded.extension}`, decoded.mimeType),
         sizeBytes: decoded.bytes.length,
         bytes: decoded.bytes,
+        integrity,
       });
       return { status: 'detected', candidates, jsonFields: [] };
     }
   }
 
   // 3. Raw Base64 (standard or URL-safe)
-  const rawB64 = tryDecodeRawBase64(cleaned);
+  const rawB64 = cleaned.length <= 25_000_000 ? tryDecodeRawBase64(cleaned) : null;
   if (rawB64) {
+    const integrity = checkBinaryIntegrity(rawB64.bytes, rawB64.mimeType, rawInput.length);
     candidates.push({
       id: 'raw-base64',
       kind: 'raw-base64',
       label: `Raw Base64 (${rawB64.signature})`,
-      sourceDetail: `Sniffed ${rawB64.mimeType} from decoded bytes`,
-      confidence: rawB64.extension === 'bin' ? 'medium' : 'high',
+      sourceDetail: integrity.truncated
+        ? `Sniffed ${rawB64.mimeType} · Incomplete / truncated payload`
+        : `Sniffed ${rawB64.mimeType} from decoded bytes`,
+      confidence: integrity.truncated ? 'low' : rawB64.extension === 'bin' ? 'medium' : 'high',
       filename: makeFilename('decoded-payload', rawB64.extension),
       extension: rawB64.extension,
       mimeType: rawB64.mimeType,
       category: detectCategory(`file.${rawB64.extension}`, rawB64.mimeType),
       sizeBytes: rawB64.bytes.length,
       bytes: rawB64.bytes,
+      integrity,
     });
     return { status: 'detected', candidates, jsonFields: [] };
   }
@@ -755,47 +824,53 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
   }
 
   // 5. Mixed text: look for fenced code blocks, embedded data URLs, or inline SVG
-  const fenced = extractFencedBlocks(cleaned);
+  const fenced = cleaned.length <= HUGE_INPUT_THRESHOLD ? extractFencedBlocks(cleaned) : [];
   candidates.push(...fenced);
 
-  const embeddedDataUrl = cleaned.match(DATA_URL_RE);
+  const embeddedDataUrl = extractFirstDataUrl(cleaned);
   if (embeddedDataUrl) {
-    const decoded = decodeDataUrl(embeddedDataUrl[0]);
+    const decoded = decodeDataUrl(embeddedDataUrl);
     if (decoded) {
+      const integrity = checkBinaryIntegrity(decoded.bytes, decoded.mimeType, rawInput.length);
       candidates.push({
         id: 'embedded-data-url',
         kind: 'data-url',
         label: `Embedded Data URL (${decoded.extension.toUpperCase()})`,
-        sourceDetail: `Extracted from mixed text (${decoded.mimeType})`,
-        confidence: 'high',
+        sourceDetail: integrity.truncated
+          ? `Extracted from mixed text (${decoded.mimeType}) · Incomplete / truncated`
+          : `Extracted from mixed text (${decoded.mimeType})`,
+        confidence: integrity.truncated ? 'low' : 'high',
         filename: makeFilename('embedded-file', decoded.extension),
         extension: decoded.extension,
         mimeType: decoded.mimeType,
         category: detectCategory(`file.${decoded.extension}`, decoded.mimeType),
         sizeBytes: decoded.bytes.length,
         bytes: decoded.bytes,
+        integrity,
       });
     }
   }
 
   // Embedded <svg>...</svg> inside prose without fences
-  if (!candidates.some((c) => c.extension === 'svg')) {
+  if (cleaned.length <= HUGE_INPUT_THRESHOLD && !candidates.some((c) => c.extension === 'svg')) {
     const svgMatch = cleaned.match(/<svg[\s\S]*?<\/svg>/i);
     if (svgMatch) {
       const svgText = svgMatch[0];
       const bytes = new TextEncoder().encode(svgText);
+      const integrity = checkMarkupIntegrity(svgText, 'svg');
       candidates.push({
         id: 'inline-svg',
         kind: 'text-file',
         label: 'Inline SVG Vector (.svg)',
         sourceDetail: `Extracted <svg> element (${svgText.length} chars)`,
-        confidence: 'high',
+        confidence: integrity.truncated ? 'low' : 'high',
         filename: 'vector.svg',
         extension: 'svg',
         mimeType: 'image/svg+xml',
         category: 'image',
         sizeBytes: bytes.length,
         bytes,
+        integrity,
       });
     }
   }
@@ -804,18 +879,23 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
   const sniff = detectTextFormatByContent(cleaned);
   const fullTextBytes = new TextEncoder().encode(rawInput.replace(/^\uFEFF/, ''));
   if (sniff && !candidates.some((c) => c.kind === 'text-file' && c.extension === sniff.ext && c.sizeBytes === fullTextBytes.length)) {
+    const markupIntegrity =
+      sniff.ext === 'html' || sniff.ext === 'svg' ? checkMarkupIntegrity(cleaned, sniff.ext) : undefined;
     candidates.push({
       id: 'raw-text-sniffed',
       kind: 'text-file',
       label: sniff.label,
-      sourceDetail: `Detected directly from content (${fullTextBytes.length.toLocaleString()} bytes)`,
-      confidence: sniff.confidence,
+      sourceDetail: markupIntegrity?.truncated
+        ? `Detected from content (${fullTextBytes.length.toLocaleString()} bytes) · Incomplete / truncated`
+        : `Detected directly from content (${fullTextBytes.length.toLocaleString()} bytes)`,
+      confidence: markupIntegrity?.truncated ? 'low' : sniff.confidence,
       filename: makeFilename(sniff.ext === 'svg' ? 'artwork' : 'document', sniff.ext),
       extension: sniff.ext,
       mimeType: sniff.mime,
       category: sniff.category,
       sizeBytes: fullTextBytes.length,
       bytes: fullTextBytes,
+      integrity: markupIntegrity,
     });
   } else if (candidates.length === 0) {
     // Plain text fallback — never fail!

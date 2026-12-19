@@ -1,4 +1,4 @@
-import type { HistoryEntry } from '../types/vault';
+import type { HistoryEntry, HistoryMeta } from '../types/vault';
 
 const DB_NAME = 'textvault_db';
 const DB_VERSION = 1;
@@ -40,6 +40,66 @@ export async function listHistoryEntries(): Promise<HistoryEntry[]> {
   });
   db.close();
   return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** List only lightweight metadata via cursor so multi-MB packageData blobs never stay in RAM. */
+export async function listHistoryMeta(): Promise<HistoryMeta[]> {
+  const db = await openDb();
+  const items: HistoryMeta[] = [];
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        resolve();
+        return;
+      }
+      const val = cursor.value as HistoryEntry;
+      // Strip packageData immediately so V8 can GC each heavy record before the next cursor step.
+      const { packageData: _omit, ...meta } = val;
+      void _omit;
+      items.push(meta);
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** Lazily load a single full HistoryEntry (including packageData) by id. */
+export async function loadHistoryEntry(id: string): Promise<HistoryEntry | null> {
+  const db = await openDb();
+  const item = await new Promise<HistoryEntry | null>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const req = tx.objectStore(STORE_NAME).get(id);
+    req.onsuccess = () => resolve((req.result as HistoryEntry | undefined) ?? null);
+    req.onerror = () => reject(req.error);
+  });
+  db.close();
+  return item;
+}
+
+/** Update metadata fields on a single entry without keeping all entries in memory. */
+export async function updateHistoryMeta(
+  id: string,
+  patch: Partial<Pick<HistoryMeta, 'favorite' | 'filename' | 'tags'>>,
+): Promise<void> {
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const getReq = store.get(id);
+    getReq.onsuccess = () => {
+      const existing = getReq.result as HistoryEntry | undefined;
+      if (!existing) return;
+      store.put({ ...existing, ...patch });
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
 }
 
 export async function deleteHistoryEntry(id: string): Promise<void> {

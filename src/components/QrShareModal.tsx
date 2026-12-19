@@ -26,7 +26,10 @@ const MAX_SAFE_SHARE_URL_LEN = 32_000;
 
 export function QrShareModal({ open, onClose, filename, serializedText, pkg }: QrShareModalProps) {
   const needsMultiQr = serializedText.length > SINGLE_QR_MAX_CHARS;
-  const split = useMemo(() => splitIntoQrParts(serializedText), [serializedText]);
+  const split = useMemo(
+    () => (open && serializedText ? splitIntoQrParts(serializedText) : { parts: [], partCount: 0, tooLarge: false }),
+    [open, serializedText],
+  );
 
   const [mode, setMode] = useState<'full' | 'summary'>('full');
   const [partIdx, setPartIdx] = useState(0);
@@ -51,14 +54,16 @@ export function QrShareModal({ open, onClose, filename, serializedText, pkg }: Q
 
   const summaryPayload = useMemo(
     () =>
-      JSON.stringify({
-        filename: pkg?.header.filename || filename,
-        mimeType: pkg?.header.mimeType || 'text/plain',
-        sizeBytes: pkg?.header.sizeBytes || serializedText.length,
-        sha256: pkg?.header.sha256 || '',
-        summary: pkg?.layerB.summary.slice(0, 260) || `${filename} (${formatBytes(serializedText.length)})`,
-      }),
-    [pkg, filename, serializedText.length],
+      open
+        ? JSON.stringify({
+            filename: pkg?.header.filename || filename,
+            mimeType: pkg?.header.mimeType || 'text/plain',
+            sizeBytes: pkg?.header.sizeBytes || serializedText.length,
+            sha256: pkg?.header.sha256 || '',
+            summary: pkg?.layerB.summary.slice(0, 260) || `${filename} (${formatBytes(serializedText.length)})`,
+          })
+        : '',
+    [open, pkg, filename, serializedText.length],
   );
 
   const activeQrPayload = useMemo(() => {

@@ -216,6 +216,7 @@ async function start() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: false,
         ws: false,
       },

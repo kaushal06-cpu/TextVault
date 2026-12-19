@@ -25,16 +25,24 @@ import {
 import { EXTENSION_CATALOG, getExtensionEntry } from '../core/mime';
 import { rebuildFromLayerB, type RebuildTarget } from '../core/rebuild';
 import { exportFilesAsZip, importTextFilesFromZip } from '../core/zipBatch';
-import type { VerificationReport } from '../types/vault';
+import type { OutputFormat, VaultPackage, VerificationReport } from '../types/vault';
 import { CopyButton } from './CopyButton';
 import { FilePreview } from './FilePreview';
 import { ScanPartsPanel } from './ScanPartsPanel';
 import { SplitPane } from './SplitPane';
 
 const DRAFT_KEY = 'tv-restore-draft-v2';
+const MAX_DRAFT_CHARS = 150_000;
+const MAX_UNDO_CHARS = 150_000;
+const MAX_UNDO_ENTRIES = 10;
+const MAX_TEXTAREA_CHARS = 500_000;
+const MAX_UPLOAD_BYTES = 120 * 1024 * 1024; // 120 MB safety guard for browser memory
 
 interface TextToFileTabProps {
+  seedId?: number;
   initialText: string;
+  initialPackage?: VaultPackage;
+  initialPackageFormat?: OutputFormat;
   initialOriginalBytes?: Uint8Array;
   initialOriginalFilename?: string;
   aiAvailable: boolean;
@@ -45,7 +53,10 @@ interface TextToFileTabProps {
 }
 
 export function TextToFileTab({
+  seedId = 0,
   initialText,
+  initialPackage,
+  initialPackageFormat,
   initialOriginalBytes,
   initialOriginalFilename,
   aiAvailable,
@@ -56,8 +67,10 @@ export function TextToFileTab({
 }: TextToFileTabProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const reqIdRef = useRef(0);
+  const largeTextRef = useRef<string>('');
 
-  const [rawText, setRawText] = useState(initialText);
+  const [rawText, setRawText] = useState(initialText.length <= MAX_TEXTAREA_CHARS ? initialText : '');
+  const [largeMeta, setLargeMeta] = useState<{ length: number; label: string; head: string; tail: string } | null>(null);
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
   const [draftBanner, setDraftBanner] = useState<string | null>(null);
@@ -84,46 +97,79 @@ export function TextToFileTab({
 
   // Check for saved draft on first mount when no seed was passed
   useEffect(() => {
-    if (initialText) return;
+    if (initialText || initialPackage) return;
     try {
       const saved = localStorage.getItem(DRAFT_KEY);
       if (saved && saved.trim().length > 0) setDraftBanner(saved);
     } catch {
       // ignore
     }
-  }, [initialText]);
+  }, [initialText, initialPackage]);
 
-  // Autosave draft
+  // Autosave draft ONLY if small enough to save completely — NEVER silently truncate!
   useEffect(() => {
     const t = window.setTimeout(() => {
       try {
-        if (rawText.trim()) localStorage.setItem(DRAFT_KEY, rawText.slice(0, 200_000));
-        else localStorage.removeItem(DRAFT_KEY);
+        if (largeMeta) {
+          localStorage.removeItem(DRAFT_KEY);
+        } else if (rawText.trim() && rawText.length <= MAX_DRAFT_CHARS) {
+          localStorage.setItem(DRAFT_KEY, rawText);
+        } else {
+          localStorage.removeItem(DRAFT_KEY);
+        }
       } catch {
         // ignore quota errors
       }
     }, 500);
     return () => window.clearTimeout(t);
-  }, [rawText]);
+  }, [rawText, largeMeta]);
 
-  // Report status bar metadata
+  const totalInputChars = largeMeta ? largeMeta.length : rawText.length;
+
+  // Report status bar metadata without encoding huge multi-MB strings every render
   useEffect(() => {
-    const bytes = new TextEncoder().encode(rawText).byteLength;
     onStatusChange?.({
       label: activeCandidate ? `${activeCandidate.filename} (${activeCandidate.confidence})` : 'Restore ready',
-      bytes: restoredBytes ? restoredBytes.byteLength : bytes,
+      bytes: restoredBytes ? restoredBytes.byteLength : totalInputChars,
       encoding: activeCandidate ? activeCandidate.mimeType : 'UTF-8',
     });
-  }, [rawText, activeCandidate, restoredBytes, onStatusChange]);
+  }, [totalInputChars, activeCandidate, restoredBytes, onStatusChange]);
 
-  const setTextWithHistory = useCallback((next: string) => {
+  const applyInputText = useCallback((next: string, pushUndo = true) => {
+    if (next.length > MAX_TEXTAREA_CHARS) {
+      largeTextRef.current = next;
+      setLargeMeta({
+        length: next.length,
+        label: `Large text loaded (${formatBytes(next.length)})`,
+        head: next.slice(0, 600),
+        tail: next.slice(-240),
+      });
+      setRawText('');
+      setUndoStack([]);
+      setRedoStack([]);
+      return;
+    }
+    largeTextRef.current = '';
+    setLargeMeta(null);
     setRawText((prev) => {
       if (prev === next) return prev;
-      setUndoStack((s) => [...s.slice(-24), prev]);
-      setRedoStack([]);
+      if (pushUndo && prev.length <= MAX_UNDO_CHARS && next.length <= MAX_UNDO_CHARS) {
+        setUndoStack((s) => [...s.slice(-(MAX_UNDO_ENTRIES - 1)), prev]);
+        setRedoStack([]);
+      } else if (prev.length > MAX_UNDO_CHARS || next.length > MAX_UNDO_CHARS) {
+        setUndoStack([]);
+        setRedoStack([]);
+      }
       return next;
     });
   }, []);
+
+  const setTextWithHistory = useCallback(
+    (next: string) => {
+      applyInputText(next, true);
+    },
+    [applyInputText],
+  );
 
   const verifyCandidate = useCallback(
     async (cand: ImportCandidate | null, pass: string, reqId: number) => {
@@ -195,16 +241,63 @@ export function TextToFileTab({
     [password, verifyCandidate],
   );
 
+  const runDetectPackage = useCallback(
+    (pkg: VaultPackage, fmt: OutputFormat = 'json', pass = password) => {
+      const reqId = ++reqIdRef.current;
+      setNotice(null);
+      setBatchFiles([]);
+      setJsonFields([]);
+      const hasLayerA = Boolean(pkg.layerA);
+      const ext = pkg.header.extension || (pkg.header.filename.includes('.') ? pkg.header.filename.split('.').pop()!.toLowerCase() : 'bin');
+      const cand: ImportCandidate = {
+        id: 'textvault-direct-handoff',
+        kind: hasLayerA ? 'textvault-package' : 'layerb-only',
+        label: hasLayerA ? `TextVault Archive (${fmt.toUpperCase()})` : 'Layer B-Only Package (Approximation)',
+        sourceDetail: hasLayerA
+          ? `${pkg.header.chunkCount} chunk(s) · SHA-256 verifiable (loaded directly)`
+          : 'No Layer A binary stream — approximate rebuild available',
+        confidence: 'high',
+        filename: pkg.header.filename,
+        extension: ext,
+        mimeType: pkg.header.mimeType,
+        category: pkg.header.category,
+        sizeBytes: pkg.header.sizeBytes,
+        bytes: null,
+        pkg,
+        packageFormat: fmt,
+      };
+      largeTextRef.current = '';
+      setRawText('');
+      setUndoStack([]);
+      setRedoStack([]);
+      setLargeMeta({
+        length: pkg.header.compressedSizeBytes || pkg.header.sizeBytes,
+        label: `Direct archive loaded: ${pkg.header.filename} (${formatBytes(pkg.header.sizeBytes)})`,
+        head: `Format: ${fmt.toUpperCase()}\nChunks: ${pkg.header.chunkCount}\nSHA-256: ${pkg.header.sha256}\nMIME: ${pkg.header.mimeType}`,
+        tail: 'Loaded directly in memory without copying multi-MB text into a text box.',
+      });
+      setCandidates([cand]);
+      setSelectedId(cand.id);
+      setOverrideExt(ext);
+      void verifyCandidate(cand, pass, reqId);
+    },
+    [password, verifyCandidate],
+  );
+
   useEffect(() => {
-    if (initialText) {
-      setRawText(initialText);
+    if (initialPackage) {
+      runDetectPackage(initialPackage, initialPackageFormat || 'json', '');
+    } else if (initialText) {
+      applyInputText(initialText, false);
       runDetect(initialText, '');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialText]);
+  }, [seedId, initialPackage, initialText]);
 
   const handleClearAll = useCallback(() => {
     reqIdRef.current += 1;
+    largeTextRef.current = '';
+    setLargeMeta(null);
     setRawText('');
     setUndoStack([]);
     setRedoStack([]);
@@ -277,6 +370,10 @@ export function TextToFileTab({
   }, [onNotify]);
 
   const handleUpload = async (file: File) => {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setNotice(`File is ${formatBytes(file.size)}, which exceeds the safe browser memory limit (${formatBytes(MAX_UPLOAD_BYTES)}). Next step: split the file into smaller archives.`);
+      return;
+    }
     if (file.name.toLowerCase().endsWith('.zip')) {
       try {
         const buf = new Uint8Array(await file.arrayBuffer());
@@ -305,7 +402,7 @@ export function TextToFileTab({
       }
     }
     const text = await file.text();
-    setTextWithHistory(text);
+    applyInputText(text, false);
     runDetect(text);
   };
 
@@ -400,7 +497,12 @@ export function TextToFileTab({
             <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
             Paste
           </button>
-          <CopyButton value={rawText} label="Copy all" onCopied={onNotify} disabled={!rawText} />
+          <CopyButton
+            value={() => largeTextRef.current || rawText}
+            label="Copy all"
+            onCopied={onNotify}
+            disabled={(!rawText && !largeTextRef.current) || Boolean(largeMeta && largeMeta.length > 5_000_000)}
+          />
         </div>
 
         <div className="flex items-center gap-1">
@@ -446,21 +548,65 @@ export function TextToFileTab({
         </div>
       </div>
 
-      <textarea
-        value={rawText}
-        onChange={(e) => setTextWithHistory(e.target.value)}
-        placeholder="Paste anything: a TextVault archive, HTML animation, SVG, AI video-brief JSON, Data URL, Base64, Markdown, CSV, or code…"
-        aria-label="Text input to restore"
-        rows={14}
-        className="tv-input w-full flex-1 min-h-[260px] p-3 font-mono-data text-xs leading-5 resize-y vault-scroll"
-      />
+      {largeMeta ? (
+        <div className="flex-1 min-h-[260px] rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] p-3.5 flex flex-col gap-3">
+          <div className="text-xs font-semibold text-[var(--text)]">{largeMeta.label}</div>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            Full text box editing is paused for large payloads (&gt;500 KB) to prevent mobile and browser crashes. The complete data is loaded in memory and ready to verify or restore.
+          </p>
+          <pre className="flex-1 overflow-auto vault-scroll rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-2.5 font-mono-data text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-all max-h-[220px]">
+            {largeMeta.head}
+            {largeTextRef.current ? `\n…\n${largeMeta.tail}` : ''}
+          </pre>
+          <div className="flex flex-wrap items-center gap-2">
+            {largeTextRef.current && (
+              <button
+                type="button"
+                onClick={() => runDetect(largeTextRef.current)}
+                className="tv-btn-primary px-3 py-1.5 text-xs font-medium"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                Re-detect
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleClearAll}
+              className="tv-btn-secondary px-3 py-1.5 text-xs font-medium"
+            >
+              Paste different text
+            </button>
+          </div>
+        </div>
+      ) : (
+        <textarea
+          value={rawText}
+          onChange={(e) => setTextWithHistory(e.target.value)}
+          onPaste={(e) => {
+            const pasted = e.clipboardData?.getData('text/plain');
+            if (pasted && pasted.length > MAX_TEXTAREA_CHARS) {
+              e.preventDefault();
+              applyInputText(pasted, false);
+              runDetect(pasted);
+            }
+          }}
+          placeholder="Paste anything: a TextVault archive, HTML animation, SVG, AI video-brief JSON, Data URL, Base64, Markdown, CSV, or code…"
+          aria-label="Text input to restore"
+          rows={14}
+          className="tv-input w-full flex-1 min-h-[260px] p-3 font-mono-data text-xs leading-5 resize-y vault-scroll"
+        />
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => runDetect(rawText)}
-            disabled={!rawText.trim()}
+            onClick={() => {
+              if (largeTextRef.current) runDetect(largeTextRef.current);
+              else if (initialPackage && largeMeta && candidates.length > 0) void verifyCandidate(candidates[0], password, ++reqIdRef.current);
+              else runDetect(rawText);
+            }}
+            disabled={!rawText.trim() && !largeTextRef.current && !(initialPackage && largeMeta)}
             className="tv-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium disabled:opacity-45"
           >
             <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
@@ -476,14 +622,14 @@ export function TextToFileTab({
           </button>
         </div>
         <span className="font-mono-data text-[11px] text-[var(--text-subtle)]">
-          {rawText.length.toLocaleString()} chars
+          {totalInputChars.toLocaleString()} {largeMeta && !largeTextRef.current ? 'bytes' : 'chars'}
         </span>
       </div>
 
       {showScanner && (
         <ScanPartsPanel
           onAssembled={(text) => {
-            setTextWithHistory(text);
+            applyInputText(text, false);
             setShowScanner(false);
             runDetect(text);
           }}
@@ -643,6 +789,27 @@ export function TextToFileTab({
             </div>
           )}
 
+          {activeCandidate.integrity && activeCandidate.integrity.truncated && (
+            <div
+              role="alert"
+              className="p-3 rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] text-xs text-[var(--warn)] space-y-1.5"
+            >
+              <div className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                Incomplete or truncated {activeCandidate.integrity.formatLabel || 'payload'} detected
+              </div>
+              {activeCandidate.integrity.warnings.map((w, i) => (
+                <p key={i} className="text-[var(--text)] leading-relaxed">{w}</p>
+              ))}
+              {activeCandidate.integrity.cutoffHint && (
+                <p className="text-[var(--text-muted)] leading-relaxed">{activeCandidate.integrity.cutoffHint}</p>
+              )}
+              <p className="text-[var(--text-muted)] leading-relaxed">
+                Missing bytes cannot be reconstructed from truncated text. Next step: upload the original file or a complete <span className="font-mono-data">.tvault.json</span> archive file via <strong>Upload / ZIP</strong>.
+              </p>
+            </div>
+          )}
+
           {activeCandidate.kind === 'layerb-only' && activeCandidate.pkg && (
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border)] text-xs">
               <span className="text-[var(--warning)] font-medium">Approximate rebuild (Layer B only):</span>
@@ -718,6 +885,7 @@ export function TextToFileTab({
           category={resolvedEntry?.category || activeCandidate.category}
           compareOriginalBytes={initialOriginalBytes}
           brief={activeCandidate.brief}
+          integrity={activeCandidate.integrity}
           aiAvailable={aiAvailable}
           sandboxNoticeDismissed={sandboxNoticeDismissed}
           onDismissSandboxNotice={onDismissSandboxNotice}

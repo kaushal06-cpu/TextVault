@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, ZoomIn, ZoomOut } from 'lucide-react';
+import { AlertTriangle, Download, ZoomIn, ZoomOut } from 'lucide-react';
 import { createTrackedObjectUrl, downloadFile, revokeTrackedObjectUrl } from '../core/browser';
 import { bytesToBase64 } from '../core/bytes';
 import { formatBytes } from '../core/codec';
+import type { IntegrityResult } from '../core/integrity';
 import type { GenerationBrief } from '../core/videoBrief';
 import type { FileCategory } from '../types/vault';
 import { CopyButton } from './CopyButton';
@@ -72,6 +73,7 @@ export interface FilePreviewProps {
   category: FileCategory;
   compareOriginalBytes?: Uint8Array;
   brief?: GenerationBrief;
+  integrity?: IntegrityResult;
   aiAvailable?: boolean;
   sandboxNoticeDismissed?: boolean;
   onDismissSandboxNotice?: () => void;
@@ -85,6 +87,7 @@ function PreviewBody({
   category,
   compareOriginalBytes,
   brief,
+  integrity,
   aiAvailable = false,
   sandboxNoticeDismissed = false,
   onDismissSandboxNotice = () => {},
@@ -97,11 +100,13 @@ function PreviewBody({
   const [objectUrl, setObjectUrl] = useState('');
   const [origUrl, setOrigUrl] = useState('');
   const [zoom, setZoom] = useState(1);
+  const [videoError, setVideoError] = useState(false);
 
   useEffect(() => {
     setMode('preview');
     setZoom(1);
-  }, [filename, kind]);
+    setVideoError(false);
+  }, [filename, kind, bytes]);
 
   useEffect(() => {
     if (isTextLike && kind !== 'table') {
@@ -258,7 +263,25 @@ function PreviewBody({
         ) : null;
       case 'video':
         return objectUrl ? (
-          <video controls src={objectUrl} className="w-full max-h-96 rounded-[6px] border border-[var(--border)] bg-[#0e0f11]" />
+          <div className="space-y-2">
+            <video
+              controls
+              playsInline
+              preload="metadata"
+              src={objectUrl}
+              onError={() => setVideoError(true)}
+              onLoadedData={() => setVideoError(false)}
+              className="w-full max-h-96 rounded-[6px] border border-[var(--border)] bg-[#0e0f11]"
+            />
+            {videoError && (
+              <div className="p-3 rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] text-xs text-[var(--warn)] flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Your browser could not decode this video inline (it may be truncated or use a codec not supported by this browser). You can still download the restored file and play it locally.
+                </span>
+              </div>
+            )}
+          </div>
         ) : null;
       case 'pdf':
         return objectUrl ? (
@@ -330,6 +353,25 @@ function PreviewBody({
           </button>
         </div>
       </div>
+
+      {/* Truncated / incomplete media notice */}
+      {integrity && integrity.truncated && (
+        <div
+          role="alert"
+          className="p-3 rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] text-xs text-[var(--warn)] flex items-start gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-0.5">
+            <div className="font-semibold">
+              Incomplete {integrity.formatLabel || 'file'} preview
+              {integrity.dimensions ? ` (${integrity.dimensions.width}×${integrity.dimensions.height} px)` : ''}
+            </div>
+            <p className="text-[var(--text-muted)]">
+              Only the portion present in the pasted data can be displayed. The missing bytes were cut off before reaching TextVault.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Rendered Content */}
       {isTextLike && mode === 'code' ? (

@@ -394,11 +394,12 @@ export function assemblePackage(header: VaultHeader, layerA: VaultLayerA, layerB
   return { header, layerA, layerB };
 }
 
-/** Serialize package to JSON, YAML, Markdown, or plain TXT. */
+/** Serialize package to JSON, YAML, Markdown, or plain TXT. Uses compact JSON for large files (>1 MB) to reduce memory overhead. */
 export function serializePackage(pkg: VaultPackage, format: OutputFormat): string {
+  const isLarge = pkg.header.sizeBytes > 1_000_000 || (pkg.header.compressedSizeBytes || 0) > 1_000_000;
   switch (format) {
     case 'json':
-      return JSON.stringify(pkg, null, 2);
+      return isLarge ? JSON.stringify(pkg) : JSON.stringify(pkg, null, 2);
     case 'yaml':
       return yamlDump(pkg, { lineWidth: 100, noRefs: true });
     case 'markdown': {
@@ -427,7 +428,14 @@ export function serializePackage(pkg: VaultPackage, format: OutputFormat): strin
         '```',
       ];
       if (pkg.layerA) {
-        lines.push('', '## Layer A: Lossless Archive', '', '```json', JSON.stringify(pkg.layerA, null, 2), '```');
+        lines.push(
+          '',
+          '## Layer A: Lossless Archive',
+          '',
+          '```json',
+          isLarge ? JSON.stringify(pkg.layerA) : JSON.stringify(pkg.layerA, null, 2),
+          '```',
+        );
       }
       return lines.join('\n');
     }
@@ -503,16 +511,31 @@ export function parsePackageText(rawInput: string): { pkg: VaultPackage | null; 
       }
 
       const chunks: VaultChunk[] = [];
-      const chunkRegex = /CHUNK\s+(\d+)\/(\d+)\s+LEN=(\d+)\s+SHA256=([a-fA-F0-9]+)\r?\n([\s\S]*?)\r?\nEND_CHUNK\s+\1/g;
-      let match: RegExpExecArray | null;
-      while ((match = chunkRegex.exec(input)) !== null) {
-        const data = match[5].replace(/\r?\n/g, '');
+      let cursor = 0;
+      while (cursor < input.length) {
+        const chunkStart = input.indexOf('CHUNK ', cursor);
+        if (chunkStart < 0) break;
+        const headerEnd = input.indexOf('\n', chunkStart);
+        if (headerEnd < 0) break;
+        const headerLine = input.slice(chunkStart, headerEnd).replace(/\r$/, '');
+        const hm = headerLine.match(/^CHUNK\s+(\d+)\/(\d+)\s+LEN=(\d+)\s+SHA256=([a-fA-F0-9]+)$/);
+        if (!hm) {
+          cursor = headerEnd + 1;
+          continue;
+        }
+        const idxStr = hm[1];
+        const endMarker = `END_CHUNK ${idxStr}`;
+        const endMarkerPos = input.indexOf(endMarker, headerEnd + 1);
+        if (endMarkerPos < 0) break;
+        const rawData = input.slice(headerEnd + 1, endMarkerPos);
+        const data = /\s/.test(rawData) ? rawData.replace(/\s+/g, '') : rawData;
         chunks.push({
-          index: Number(match[1]),
-          length: Number(match[3]),
-          sha256: match[4].toLowerCase(),
+          index: Number(idxStr),
+          length: Number(hm[3]),
+          sha256: hm[4].toLowerCase(),
           data,
         });
+        cursor = endMarkerPos + endMarker.length;
       }
 
       return {
@@ -805,6 +828,10 @@ export async function verifyAndRestore(
       validIndices.push(i);
     }
     reportFn(25 + Math.round(((i + 1) / Math.max(1, expectedCount)) * 45), `Verified chunk ${i + 1} of ${expectedCount}`);
+    // Yield periodically on large multi-chunk archives so mobile browsers stay responsive.
+    if (i > 0 && i % 16 === 0 && typeof setTimeout === 'function') {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
   }
 
   if (issues.some((x) => x.kind !== 'duplicate')) {

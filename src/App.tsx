@@ -1,5 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
+import {
+  FileCode2,
+  GitCompare,
+  History,
+  Keyboard,
+  Menu,
+  Moon,
+  Search,
+  Settings,
+  ShieldCheck,
+  Sun,
+  Table2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { BrandModal } from './components/BrandModal';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import { DiffView } from './components/DiffView';
@@ -7,12 +22,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { FileToTextTab } from './components/FileToTextTab';
 import { FormatMatrixView } from './components/FormatMatrixView';
 import { HistoryView } from './components/HistoryView';
-import { OfflineBanner } from './components/PWAInstallButton';
+import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsView } from './components/SettingsView';
 import { ShortcutsModal } from './components/ShortcutsModal';
-import { AppHeader } from './components/shell/AppHeader';
-import { Sidebar, type TabKey } from './components/shell/Sidebar';
 import { TextToFileTab } from './components/TextToFileTab';
+import { TextVaultLogo } from './components/TextVaultLogo';
 import { Toast, type ToastMessage } from './components/Toast';
 import { VerifySuiteView } from './components/VerifySuiteView';
 import { decodeSharePayload } from './core/bytes';
@@ -21,12 +35,11 @@ import {
   clearAllHistory,
   deleteHistoryEntry,
   listHistoryMeta,
-  loadHistoryPackage,
-  saveHistoryPackage,
+  loadHistoryEntry,
+  saveHistoryEntry,
   updateHistoryMeta,
 } from './core/historyDb';
 import { getMessages } from './core/i18n';
-import { clearSessionState, loadSessionState, saveSessionState } from './core/session';
 import {
   DEFAULT_SETTINGS,
   loadSettings,
@@ -34,16 +47,34 @@ import {
   saveSettings,
   type AppSettings,
 } from './core/settings';
-import type { HistoryMeta, OutputFormat, VaultPackage } from './types/vault';
+import type { HistoryEntry, HistoryMeta, OutputFormat, VaultPackage } from './types/vault';
 
-const VALID_TABS: Set<string> = new Set(['encode', 'restore', 'history', 'diff', 'verify', 'formats', 'settings']);
+type TabKey = 'encode' | 'restore' | 'history' | 'diff' | 'verify' | 'formats' | 'settings';
+
+const SESSION_TAB_KEY = 'tv-active-tab-v2';
+const VALID_TABS: Set<string> = new Set([
+  'encode',
+  'restore',
+  'history',
+  'diff',
+  'verify',
+  'formats',
+  'settings',
+]);
+
+function loadInitialTab(): TabKey {
+  try {
+    const saved = localStorage.getItem(SESSION_TAB_KEY);
+    if (saved && VALID_TABS.has(saved)) return saved as TabKey;
+  } catch {
+    // ignore storage errors
+  }
+  return 'encode';
+}
 
 export default function App() {
-  const initialSession = useMemo(() => loadSessionState(), []);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [tab, setTab] = useState<TabKey>(() =>
-    initialSession && VALID_TABS.has(initialSession.activeNav) ? (initialSession.activeNav as TabKey) : 'encode',
-  );
+  const [tab, setTab] = useState<TabKey>(() => loadInitialTab());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [brandOpen, setBrandOpen] = useState(false);
@@ -51,21 +82,25 @@ export default function App() {
 
   const [aiAvailable, setAiAvailable] = useState(false);
   const [activeFormat, setActiveFormat] = useState<OutputFormat>(
-    () => initialSession?.activeFormat ?? loadSettings().defaultOutputFormat,
+    () => loadSettings().defaultOutputFormat,
   );
-  // Keep ONLY the current package in React state (never retain a stack of multi-MB packages).
   const [activePackage, setActivePackage] = useState<VaultPackage | null>(null);
+  const [undoPackage, setUndoPackage] = useState<VaultPackage | null>(null);
   const [historyMeta, setHistoryMeta] = useState<HistoryMeta[]>([]);
-  const [loadingHistoryId, setLoadingHistoryId] = useState<string | null>(null);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const toastIdRef = useRef(0);
+  const restoreSeedIdRef = useRef(0);
 
   const [restoreSeed, setRestoreSeed] = useState<{
+    seedId: number;
     text: string;
-    compareOriginalBytes?: Uint8Array;
-  }>(() => ({ text: initialSession?.restoreDraft ?? '' }));
+    pkg?: VaultPackage;
+    packageFormat?: OutputFormat;
+    originalBytes?: Uint8Array;
+    originalFilename?: string;
+  }>({ seedId: 0, text: '' });
 
   const msg = useMemo(() => getMessages(settings.locale), [settings.locale]);
   const isDark = resolveEffectiveDark(settings.theme);
@@ -75,7 +110,6 @@ export default function App() {
     saveSettings(next);
   }, []);
 
-  // Lock background scroll while mobile navigation drawer is open
   useEffect(() => {
     if (!sidebarOpen) return undefined;
     const prev = document.body.style.overflow;
@@ -85,7 +119,6 @@ export default function App() {
     };
   }, [sidebarOpen]);
 
-  // Apply system / light / dark theme class
   useEffect(() => {
     const apply = () => {
       document.documentElement.classList.toggle('dark', resolveEffectiveDark(settings.theme));
@@ -99,31 +132,24 @@ export default function App() {
     return undefined;
   }, [settings.theme]);
 
-  // Autosave active tab & format
   useEffect(() => {
-    saveSessionState({ activeNav: tab, activeFormat });
-  }, [tab, activeFormat]);
+    try {
+      localStorage.setItem(SESSION_TAB_KEY, tab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [tab]);
 
-  // Recover history list & latest autosaved archive on reload
   useEffect(() => {
     listHistoryMeta()
-      .then(async (items) => {
-        setHistoryMeta(items);
-        if (initialSession?.encodeHistoryId) {
-          const exists = items.some((x) => x.id === initialSession.encodeHistoryId);
-          if (exists) {
-            const pkg = await loadHistoryPackage(initialSession.encodeHistoryId);
-            if (pkg) setActivePackage(pkg);
-          }
-        }
-      })
+      .then((items) => setHistoryMeta(items))
       .catch(() => {});
 
     fetch('/api/health')
       .then((r) => r.json())
       .then((d: { aiAvailable?: boolean }) => setAiAvailable(Boolean(d.aiAvailable)))
       .catch(() => {});
-  }, [initialSession?.encodeHistoryId]);
+  }, []);
 
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current !== null) {
@@ -134,7 +160,10 @@ export default function App() {
   }, []);
 
   const notify = useCallback(
-    (text: string, opts?: { tone?: 'neutral' | 'success' | 'warning'; undoLabel?: string; onUndo?: () => void }) => {
+    (
+      text: string,
+      opts?: { tone?: 'neutral' | 'success' | 'warning'; undoLabel?: string; onUndo?: () => void },
+    ) => {
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       const id = ++toastIdRef.current;
       setToast({ id, text, tone: opts?.tone, undoLabel: opts?.undoLabel, onUndo: opts?.onUndo });
@@ -151,7 +180,7 @@ export default function App() {
     if (!window.location.hash.startsWith('#vault=')) return;
     try {
       const decoded = decodeSharePayload(window.location.hash.slice(7));
-      setRestoreSeed({ text: decoded });
+      setRestoreSeed({ seedId: ++restoreSeedIdRef.current, text: decoded });
       setTab('restore');
     } catch {
       notify('Shared link could not be decoded — it may be truncated.', { tone: 'warning' });
@@ -173,6 +202,13 @@ export default function App() {
         setSidebarOpen(false);
         return;
       }
+      if (
+        e.key === '?' &&
+        !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+      ) {
+        setShortcutsOpen((s) => !s);
+        return;
+      }
       if (e.altKey) {
         const map: Record<string, TabKey> = {
           '1': 'encode',
@@ -191,10 +227,15 @@ export default function App() {
   }, []);
 
   const handlePackageCreated = useCallback(
-    (pkg: VaultPackage, format: OutputFormat) => {
-      setActivePackage(pkg);
+    (pkg: VaultPackage, serializedPreview: string, format: OutputFormat) => {
+      setActivePackage((prev) => {
+        // Only retain a single small package for undo so large videos never double RAM.
+        if (prev && prev.header.sizeBytes <= 512_000) setUndoPackage(prev);
+        else setUndoPackage(null);
+        return pkg;
+      });
       const id = `tv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const meta: HistoryMeta = {
+      const entry: HistoryEntry = {
         id,
         createdAt: pkg.header.createdAt,
         filename: pkg.header.filename,
@@ -211,29 +252,47 @@ export default function App() {
         favorite: false,
         summary: pkg.layerB.summary,
         format,
-        packageByteSize: 0,
+        packageData: pkg,
+        serializedPreview: serializedPreview.slice(0, 600),
       };
-      saveHistoryPackage(meta, pkg)
-        .then(() => listHistoryMeta().then(setHistoryMeta))
-        .catch(() => {});
-      saveSessionState({ encodeHistoryId: id, encodeFilename: pkg.header.filename });
+      const { packageData: _omit, ...meta } = entry;
+      void _omit;
+      setHistoryMeta((prev) => [meta, ...prev]);
+      saveHistoryEntry(entry).catch(() => {});
       notify(`Archived ${pkg.header.filename}`, { tone: 'success' });
     },
     [notify],
   );
 
-  const handleSendToRestore = useCallback((serialized: string, originalBytes?: Uint8Array) => {
-    setRestoreSeed({ text: serialized, compareOriginalBytes: originalBytes });
-    setTab('restore');
+  const handleUndoPackage = useCallback(() => {
+    setUndoPackage((prev) => {
+      if (prev) setActivePackage(prev);
+      return null;
+    });
   }, []);
+
+  const handleSendToRestore = useCallback(
+    (
+      payload: { text: string; pkg?: VaultPackage; packageFormat?: OutputFormat },
+      originalBytes?: Uint8Array,
+      originalFilename?: string,
+    ) => {
+      setRestoreSeed({
+        seedId: ++restoreSeedIdRef.current,
+        text: payload.pkg ? '' : payload.text,
+        pkg: payload.pkg,
+        packageFormat: payload.packageFormat,
+        originalBytes,
+        originalFilename,
+      });
+      setTab('restore');
+    },
+    [],
+  );
 
   const handleClearActivePackage = useCallback(() => {
     setActivePackage(null);
-    saveSessionState({ encodeHistoryId: undefined, encodeFilename: undefined });
-  }, []);
-
-  const handleDraftChange = useCallback((draft: string) => {
-    saveSessionState({ restoreDraft: draft });
+    setUndoPackage(null);
   }, []);
 
   const handleDismissSandboxNotice = useCallback(() => {
@@ -257,102 +316,277 @@ export default function App() {
 
   const handleOpenHistory = useCallback(
     async (meta: HistoryMeta) => {
-      setLoadingHistoryId(meta.id);
-      try {
-        const pkg = await loadHistoryPackage(meta.id);
-        if (pkg) {
-          setActivePackage(pkg);
-          setActiveFormat(meta.format);
-          saveSessionState({ encodeHistoryId: meta.id, encodeFilename: meta.filename });
-          setTab('encode');
-        } else {
-          notify('Archive Blob not found in IndexedDB.', { tone: 'warning' });
-        }
-      } finally {
-        setLoadingHistoryId(null);
+      const full = await loadHistoryEntry(meta.id).catch(() => null);
+      if (!full) {
+        notify('Could not load saved archive from local storage.', { tone: 'warning' });
+        return;
       }
+      setActivePackage(full.packageData);
+      setActiveFormat(full.format);
+      setTab('encode');
     },
     [notify],
   );
 
   const handleRestoreHistory = useCallback(
     async (meta: HistoryMeta) => {
-      setLoadingHistoryId(meta.id);
-      try {
-        const pkg = await loadHistoryPackage(meta.id);
-        if (pkg) {
-          setRestoreSeed({ text: serializePackage(pkg, meta.format) });
-          setTab('restore');
-        } else {
-          notify('Archive Blob not found in IndexedDB.', { tone: 'warning' });
-        }
-      } finally {
-        setLoadingHistoryId(null);
+      const full = await loadHistoryEntry(meta.id).catch(() => null);
+      if (!full) {
+        notify('Could not load saved archive from local storage.', { tone: 'warning' });
+        return;
       }
+      const isLarge = full.packageData.header.sizeBytes > 500_000;
+      setRestoreSeed({
+        seedId: ++restoreSeedIdRef.current,
+        text: isLarge ? '' : serializePackage(full.packageData, full.format),
+        pkg: isLarge ? full.packageData : undefined,
+        packageFormat: full.format,
+        originalFilename: full.filename,
+      });
+      setTab('restore');
     },
     [notify],
   );
 
-  const navLabels = useMemo<Record<TabKey, string>>(
-    () => ({
-      encode: msg.nav.encode,
-      restore: msg.nav.restore,
-      history: msg.nav.history,
-      diff: msg.nav.diff,
-      verify: msg.nav.verify,
-      formats: msg.nav.formats,
-      settings: msg.nav.settings,
-    }),
-    [msg.nav],
+  const navItems = useMemo(
+    () => [
+      { key: 'encode' as TabKey, label: msg.navEncode, icon: Upload, shortcut: 'Alt+1' },
+      { key: 'restore' as TabKey, label: msg.navRestore, icon: FileCode2, shortcut: 'Alt+2' },
+      {
+        key: 'history' as TabKey,
+        label: msg.navHistory,
+        icon: History,
+        shortcut: 'Alt+3',
+        badge: historyMeta.length > 0 ? historyMeta.length : undefined,
+      },
+      { key: 'diff' as TabKey, label: msg.navDiff, icon: GitCompare, shortcut: 'Alt+4' },
+      { key: 'verify' as TabKey, label: msg.navVerify, icon: ShieldCheck, shortcut: 'Alt+5' },
+      { key: 'formats' as TabKey, label: msg.navFormats, icon: Table2, shortcut: 'Alt+6' },
+      { key: 'settings' as TabKey, label: msg.navSettings, icon: Settings, shortcut: 'Alt+7' },
+    ],
+    [msg, historyMeta.length],
   );
 
   const commands = useMemo<CommandItem[]>(
     () => [
-      { id: 'go-encode', label: 'Go to Encode (File → Text)', shortcut: 'Alt+1', run: () => setTab('encode') },
-      { id: 'go-restore', label: 'Go to Restore (Text → File)', shortcut: 'Alt+2', run: () => setTab('restore') },
-      { id: 'go-history', label: 'Go to History', shortcut: 'Alt+3', run: () => setTab('history') },
-      { id: 'go-diff', label: 'Go to Diff', shortcut: 'Alt+4', run: () => setTab('diff') },
-      { id: 'go-verify', label: 'Go to Verify Suite', shortcut: 'Alt+5', run: () => setTab('verify') },
-      { id: 'go-formats', label: 'Go to Format Matrix', shortcut: 'Alt+6', run: () => setTab('formats') },
-      { id: 'go-settings', label: 'Go to Settings', shortcut: 'Alt+7', run: () => setTab('settings') },
-      { id: 'toggle-theme', label: 'Toggle Light / Dark theme', run: handleToggleTheme },
-      { id: 'brand', label: 'Open Brand Kit', run: () => setBrandOpen(true) },
-      { id: 'shortcuts', label: 'Keyboard Shortcuts', run: () => setShortcutsOpen(true) },
+      {
+        id: 'go-encode',
+        label: 'Go to Encode (File → Text)',
+        section: 'Navigate',
+        shortcut: 'Alt+1',
+        action: () => setTab('encode'),
+      },
+      {
+        id: 'go-restore',
+        label: 'Go to Restore (Text → File)',
+        section: 'Navigate',
+        shortcut: 'Alt+2',
+        action: () => setTab('restore'),
+      },
+      {
+        id: 'go-history',
+        label: 'Go to History',
+        section: 'Navigate',
+        shortcut: 'Alt+3',
+        action: () => setTab('history'),
+      },
+      {
+        id: 'go-diff',
+        label: 'Go to Diff',
+        section: 'Navigate',
+        shortcut: 'Alt+4',
+        action: () => setTab('diff'),
+      },
+      {
+        id: 'go-verify',
+        label: 'Go to Verify Suite',
+        section: 'Navigate',
+        shortcut: 'Alt+5',
+        action: () => setTab('verify'),
+      },
+      {
+        id: 'go-formats',
+        label: 'Go to Format Matrix',
+        section: 'Navigate',
+        shortcut: 'Alt+6',
+        action: () => setTab('formats'),
+      },
+      {
+        id: 'go-settings',
+        label: 'Go to Settings',
+        section: 'Navigate',
+        shortcut: 'Alt+7',
+        action: () => setTab('settings'),
+      },
+      {
+        id: 'toggle-theme',
+        label: 'Toggle Light / Dark theme',
+        section: 'View',
+        action: handleToggleTheme,
+      },
+      { id: 'brand', label: 'Open Brand Kit', section: 'App', action: () => setBrandOpen(true) },
+      {
+        id: 'shortcuts',
+        label: 'Keyboard Shortcuts',
+        section: 'Help',
+        shortcut: '?',
+        action: () => setShortcutsOpen(true),
+      },
     ],
     [handleToggleTheme],
   );
 
   const handleClearAllLocalData = useCallback(async () => {
     await clearAllHistory().catch(() => {});
-    clearSessionState();
+    try {
+      localStorage.removeItem(SESSION_TAB_KEY);
+    } catch {
+      // ignore
+    }
     setHistoryMeta([]);
     setActivePackage(null);
+    setUndoPackage(null);
     updateSettings(DEFAULT_SETTINGS);
     notify('All local data cleared', { tone: 'neutral' });
   }, [updateSettings, notify]);
 
+  const selectTab = (next: TabKey) => {
+    setTab(next);
+    setSidebarOpen(false);
+  };
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen flex bg-[var(--bg)] text-[var(--text)]">
-        <Sidebar
-          open={sidebarOpen}
-          activeTab={tab}
-          historyCount={historyMeta.length}
-          onSelectTab={setTab}
-          onClose={() => setSidebarOpen(false)}
-          onOpenBrand={() => setBrandOpen(true)}
-          labels={navLabels}
-        />
-
-        <div className="flex-1 min-w-0 flex flex-col">
-          <AppHeader
-            onOpenSidebar={() => setSidebarOpen(true)}
-            onOpenPalette={() => setPaletteOpen(true)}
-            onToggleTheme={handleToggleTheme}
-            onOpenBrand={() => setBrandOpen(true)}
-            isDark={isDark}
+        {/* Mobile sidebar backdrop */}
+        {sidebarOpen && (
+          <div
+            className="fixed inset-0 z-40 bg-black/45 lg:hidden"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
           />
-          <OfflineBanner />
+        )}
+
+        {/* Sidebar */}
+        <aside
+          className={`fixed inset-y-0 left-0 z-50 w-60 flex flex-col border-r border-[var(--border)] bg-[var(--surface)] transition-transform duration-150 lg:static lg:translate-x-0 shrink-0 ${
+            sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+          aria-label="Primary navigation"
+        >
+          <div className="h-14 flex items-center justify-between px-4 border-b border-[var(--border)]">
+            <button
+              type="button"
+              onClick={() => setBrandOpen(true)}
+              className="text-[var(--text)] hover:opacity-80 transition-opacity cursor-pointer"
+              aria-label="Open TextVault brand kit"
+            >
+              <TextVaultLogo />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              className="p-1 rounded-[6px] text-[var(--text-muted)] hover:bg-[var(--surface-2)] lg:hidden"
+              aria-label="Close navigation"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <nav className="flex-1 p-2.5 space-y-0.5 overflow-y-auto">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => selectTab(item.key)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[6px] text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[var(--surface-2)] text-[var(--text)] border border-[var(--border)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)] border border-transparent'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        active ? 'text-[var(--accent)]' : 'text-[var(--text-subtle)]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge !== undefined ? (
+                    <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--surface-3)] font-mono-data text-[10px] text-[var(--text-muted)]">
+                      {item.badge}
+                    </span>
+                  ) : (
+                    <kbd className="hidden xl:inline text-[10px] font-mono-data text-[var(--text-subtle)]">
+                      {item.shortcut}
+                    </kbd>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="p-3 border-t border-[var(--border)] space-y-2">
+            <PWAInstallButton label={msg.installApp} />
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-subtle)] px-1">
+              <span>{msg.localOnlyBadge}</span>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(true)}
+                className="inline-flex items-center gap-1 hover:text-[var(--text)] cursor-pointer"
+                aria-label="Keyboard shortcuts"
+              >
+                <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main workspace */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          <header className="h-14 sticky top-0 z-30 flex items-center justify-between gap-3 px-4 border-b border-[var(--border)] bg-[var(--surface)]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="p-1.5 rounded-[6px] text-[var(--text-muted)] hover:bg-[var(--surface-2)] lg:hidden"
+                aria-label="Open navigation"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] text-xs text-[var(--text-muted)] hover:border-[var(--border-strong)] transition-colors cursor-pointer min-w-0 w-44 sm:w-64"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0 text-[var(--text-subtle)]" aria-hidden="true" />
+                <span className="truncate flex-1 text-left">{msg.searchPlaceholder}</span>
+                <kbd className="hidden sm:inline px-1.5 py-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface)] font-mono-data text-[10px] text-[var(--text-subtle)]">
+                  ⌘K
+                </kbd>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                className="tv-btn-secondary p-1.5"
+                aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+                title={isDark ? 'Light theme' : 'Dark theme'}
+              >
+                {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </div>
+          </header>
+
+          <OfflineBanner text={msg.offlineBanner} />
 
           <main
             className="flex-1 p-3.5 sm:p-5 max-w-6xl w-full mx-auto"
@@ -361,13 +595,15 @@ export default function App() {
             }}
           >
             {tab === 'encode' && (
-              <ErrorBoundary label="Encode" onRecover={() => setActivePackage(null)}>
+              <ErrorBoundary>
                 <div className="space-y-4">
                   <div>
                     <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text)]">
                       {msg.encodeTitle}
                     </h1>
-                    <p className="text-sm text-[var(--muted)] mt-1 max-w-2xl">{msg.encodeSubtitle}</p>
+                    <p className="text-sm text-[var(--text-muted)] mt-1 max-w-2xl">
+                      {msg.encodeSubtitle}
+                    </p>
                   </div>
                   <FileToTextTab
                     onPackageCreated={handlePackageCreated}
@@ -376,7 +612,9 @@ export default function App() {
                     activePackage={activePackage}
                     activeFormat={activeFormat}
                     onFormatChange={setActiveFormat}
+                    onUndoPackage={handleUndoPackage}
                     onClearActivePackage={handleClearActivePackage}
+                    canUndo={Boolean(undoPackage)}
                     aiAvailable={settings.privacyMode === 'allow-ai-opt-in' && aiAvailable}
                   />
                 </div>
@@ -384,44 +622,43 @@ export default function App() {
             )}
 
             {tab === 'restore' && (
-              <ErrorBoundary label="Restore">
+              <ErrorBoundary>
                 <TextToFileTab
+                  seedId={restoreSeed.seedId}
                   initialText={restoreSeed.text}
-                  compareOriginalBytes={restoreSeed.compareOriginalBytes}
+                  initialPackage={restoreSeed.pkg}
+                  initialPackageFormat={restoreSeed.packageFormat}
+                  initialOriginalBytes={restoreSeed.originalBytes}
+                  initialOriginalFilename={restoreSeed.originalFilename}
                   aiAvailable={settings.privacyMode === 'allow-ai-opt-in' && aiAvailable}
                   sandboxNoticeDismissed={settings.sandboxNoticeDismissed}
                   onDismissSandboxNotice={handleDismissSandboxNotice}
                   onNotify={notify}
-                  onDraftChange={handleDraftChange}
                 />
               </ErrorBoundary>
             )}
 
             {tab === 'history' && (
-              <ErrorBoundary label="History">
+              <ErrorBoundary>
                 <HistoryView
                   entries={historyMeta}
-                  loadingId={loadingHistoryId}
                   onToggleFavorite={async (id) => {
                     const target = historyMeta.find((e) => e.id === id);
                     if (!target) return;
-                    const updated = { ...target, favorite: !target.favorite };
-                    await updateHistoryMeta(updated).catch(() => {});
-                    setHistoryMeta((prev) => prev.map((e) => (e.id === id ? updated : e)));
+                    const favorite = !target.favorite;
+                    await updateHistoryMeta(id, { favorite }).catch(() => {});
+                    setHistoryMeta((prev) => prev.map((e) => (e.id === id ? { ...e, favorite } : e)));
                   }}
                   onRename={async (id, filename) => {
-                    const target = historyMeta.find((e) => e.id === id);
-                    if (!target) return;
-                    const updated = { ...target, filename };
-                    await updateHistoryMeta(updated).catch(() => {});
-                    setHistoryMeta((prev) => prev.map((e) => (e.id === id ? updated : e)));
+                    await updateHistoryMeta(id, { filename }).catch(() => {});
+                    setHistoryMeta((prev) => prev.map((e) => (e.id === id ? { ...e, filename } : e)));
                   }}
                   onAddTag={async (id, tag) => {
                     const target = historyMeta.find((e) => e.id === id);
                     if (!target || target.tags.includes(tag)) return;
-                    const updated = { ...target, tags: [...target.tags, tag] };
-                    await updateHistoryMeta(updated).catch(() => {});
-                    setHistoryMeta((prev) => prev.map((e) => (e.id === id ? updated : e)));
+                    const tags = [...target.tags, tag];
+                    await updateHistoryMeta(id, { tags }).catch(() => {});
+                    setHistoryMeta((prev) => prev.map((e) => (e.id === id ? { ...e, tags } : e)));
                   }}
                   onDelete={async (id) => {
                     await deleteHistoryEntry(id).catch(() => {});
@@ -432,33 +669,34 @@ export default function App() {
                     setHistoryMeta([]);
                     notify('History cleared');
                   }}
-                  onOpenEntry={(entry) => void handleOpenHistory(entry)}
-                  onRestoreEntry={(entry) => void handleRestoreHistory(entry)}
+                  onOpenEntry={(meta) => void handleOpenHistory(meta)}
+                  onRestoreEntry={(meta) => void handleRestoreHistory(meta)}
+                  onLoadFullEntry={loadHistoryEntry}
                   onNotify={(m) => notify(m, { tone: 'success' })}
                 />
               </ErrorBoundary>
             )}
 
             {tab === 'diff' && (
-              <ErrorBoundary label="Diff">
+              <ErrorBoundary>
                 <DiffView onNotify={(m) => notify(m)} />
               </ErrorBoundary>
             )}
 
             {tab === 'verify' && (
-              <ErrorBoundary label="Verify Suite">
+              <ErrorBoundary>
                 <VerifySuiteView />
               </ErrorBoundary>
             )}
 
             {tab === 'formats' && (
-              <ErrorBoundary label="Format Matrix">
+              <ErrorBoundary>
                 <FormatMatrixView />
               </ErrorBoundary>
             )}
 
             {tab === 'settings' && (
-              <ErrorBoundary label="Settings">
+              <ErrorBoundary>
                 <SettingsView
                   settings={settings}
                   onChange={updateSettings}

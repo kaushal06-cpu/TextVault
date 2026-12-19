@@ -41,9 +41,11 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 /** Decode standard or URL-safe Base64 string into Uint8Array. */
 export function base64ToBytes(input: string): Uint8Array {
-  let cleaned = input.replace(/\s+/g, '');
+  let cleaned = /\s/.test(input) ? input.replace(/\s+/g, '') : input;
   // Convert URL-safe alphabet (- _) to standard (+ /)
-  cleaned = cleaned.replace(/-/g, '+').replace(/_/g, '/');
+  if (cleaned.includes('-') || cleaned.includes('_')) {
+    cleaned = cleaned.replace(/-/g, '+').replace(/_/g, '/');
+  }
   // Restore missing '=' padding
   const padNeeded = cleaned.length % 4;
   if (padNeeded === 2) cleaned += '==';

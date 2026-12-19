@@ -3,18 +3,19 @@ import { Archive, FolderOpen, Pencil, Pin, Search, Trash2 } from 'lucide-react';
 import { downloadFile } from '../core/browser';
 import { formatBytes, serializePackage } from '../core/codec';
 import { exportEntriesAsZip, historyEntryToZipItem } from '../core/zipBatch';
-import type { FileCategory, HistoryEntry } from '../types/vault';
+import type { FileCategory, HistoryEntry, HistoryMeta } from '../types/vault';
 import { CopyButton } from './CopyButton';
 
 interface HistoryViewProps {
-  entries: HistoryEntry[];
+  entries: HistoryMeta[];
   onToggleFavorite: (id: string) => void;
   onRename: (id: string, filename: string) => void;
   onAddTag: (id: string, tag: string) => void;
   onDelete: (id: string) => void;
   onClearAll: () => void;
-  onOpenEntry: (entry: HistoryEntry) => void;
-  onRestoreEntry: (entry: HistoryEntry) => void;
+  onOpenEntry: (entry: HistoryMeta) => void;
+  onRestoreEntry: (entry: HistoryMeta) => void;
+  onLoadFullEntry: (id: string) => Promise<HistoryEntry | null>;
   onNotify?: (msg: string) => void;
 }
 
@@ -27,6 +28,7 @@ export function HistoryView({
   onClearAll,
   onOpenEntry,
   onRestoreEntry,
+  onLoadFullEntry,
   onNotify,
 }: HistoryViewProps) {
   const [query, setQuery] = useState('');
@@ -70,9 +72,15 @@ export function HistoryView({
   const handleBulkExportZip = async () => {
     const chosen = entries.filter((e) => (selectedIds.size > 0 ? selectedIds.has(e.id) : filtered.includes(e)));
     if (chosen.length === 0) return;
-    const zipBytes = await exportEntriesAsZip(chosen.map((e) => historyEntryToZipItem(e, serializePackage)));
-    downloadFile(zipBytes, `textvault-history-${chosen.length}.zip`, 'application/zip');
-    onNotify?.(`Exported ${chosen.length} package(s) as ZIP`);
+    const loaded: HistoryEntry[] = [];
+    for (const meta of chosen) {
+      const full = await onLoadFullEntry(meta.id);
+      if (full) loaded.push(full);
+    }
+    if (loaded.length === 0) return;
+    const zipBytes = await exportEntriesAsZip(loaded.map((e) => historyEntryToZipItem(e, serializePackage)));
+    downloadFile(zipBytes, `textvault-history-${loaded.length}.zip`, 'application/zip');
+    onNotify?.(`Exported ${loaded.length} package(s) as ZIP`);
   };
 
   const handleBulkDelete = () => {

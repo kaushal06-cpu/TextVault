@@ -216,6 +216,8 @@ export interface HistoryEntry {
   serializedPreview: string;
 }
 
+export type HistoryMeta = Omit<HistoryEntry, 'packageData'>;
+
 export interface BatchJob {
   id: string;
   file: File;

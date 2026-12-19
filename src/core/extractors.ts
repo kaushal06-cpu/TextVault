@@ -201,26 +201,33 @@ async function extractVideo(bytes: Uint8Array, mimeType: string, filename: strin
       const video = document.createElement('video');
       video.preload = 'metadata';
       video.muted = true;
-      await new Promise<void>((resolve, reject) => {
-        const timer = window.setTimeout(() => reject(new Error('timeout')), 3500);
-        video.onloadedmetadata = () => {
-          window.clearTimeout(timer);
-          resolve();
-        };
-        video.onerror = () => {
-          window.clearTimeout(timer);
-          reject(new Error('decode error'));
-        };
-        video.src = url;
-      });
-      if (Number.isFinite(video.duration)) {
-        details.durationSeconds = Math.round(video.duration * 100) / 100;
-        if (video.duration > 0) {
-          details.bitrateKbps = Math.round((bytes.length * 8) / video.duration / 1000);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = window.setTimeout(() => reject(new Error('timeout')), 3500);
+          video.onloadedmetadata = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+          video.onerror = () => {
+            window.clearTimeout(timer);
+            reject(new Error('decode error'));
+          };
+          video.src = url;
+        });
+        if (Number.isFinite(video.duration)) {
+          details.durationSeconds = Math.round(video.duration * 100) / 100;
+          if (video.duration > 0) {
+            details.bitrateKbps = Math.round((bytes.length * 8) / video.duration / 1000);
+          }
         }
-      }
-      if (video.videoWidth && video.videoHeight) {
-        details.resolution = { width: video.videoWidth, height: video.videoHeight };
+        if (video.videoWidth && video.videoHeight) {
+          details.resolution = { width: video.videoWidth, height: video.videoHeight };
+        }
+      } finally {
+        video.onloadedmetadata = null;
+        video.onerror = null;
+        video.removeAttribute('src');
+        video.load();
       }
     } catch {
       // Fallback to container magic metadata only

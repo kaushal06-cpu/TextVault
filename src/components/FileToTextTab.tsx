@@ -37,8 +37,12 @@ import { VirtualizedTextViewer } from './VirtualizedTextViewer';
 export type OutputMode = 'package' | 'native-text' | 'data-url' | 'raw-base64' | 'svg-wrapper';
 
 interface FileToTextTabProps {
-  onPackageCreated: (pkg: VaultPackage, serialized: string, format: OutputFormat, originalBytes?: Uint8Array) => void;
-  onSendToRestore: (serialized: string, originalBytes?: Uint8Array, originalFilename?: string) => void;
+  onPackageCreated: (pkg: VaultPackage, serializedPreview: string, format: OutputFormat, originalBytes?: Uint8Array) => void;
+  onSendToRestore: (
+    payload: { text: string; pkg?: VaultPackage; packageFormat?: OutputFormat },
+    originalBytes?: Uint8Array,
+    originalFilename?: string,
+  ) => void;
   onNotify: (text: string, opts?: { tone?: 'neutral' | 'success' | 'warning'; undoLabel?: string; onUndo?: () => void }) => void;
   activePackage: VaultPackage | null;
   activeFormat: OutputFormat;
@@ -235,12 +239,12 @@ export function FileToTextTab({
             setStage(s);
           },
         });
-        const text = serializePackage(result.pkg, activeFormat);
+        const preview = JSON.stringify(result.pkg.header);
         setLastOriginalBytes(result.originalBytes);
         setOutputMode('package');
         setSvgStyle('original');
         if (result.aiWarning) setAiWarning(result.aiWarning);
-        onPackageCreated(result.pkg, text, activeFormat, result.originalBytes);
+        onPackageCreated(result.pkg, preview, activeFormat, result.originalBytes);
         setInspectorView('text');
         window.setTimeout(() => {
           outputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -297,7 +301,7 @@ export function FileToTextTab({
           },
         });
         setLastOriginalBytes(result.originalBytes);
-        onPackageCreated(result.pkg, serializePackage(result.pkg, activeFormat), activeFormat, result.originalBytes);
+        onPackageCreated(result.pkg, JSON.stringify(result.pkg.header), activeFormat, result.originalBytes);
         setBatchJobs((prev) =>
           prev.map((j) =>
             j.id === job.id ? { ...j, status: 'done', progress: 100, stage: 'Verified', result: result.pkg } : j,
@@ -319,12 +323,32 @@ export function FileToTextTab({
     abortRef.current = null;
   };
 
+  const isHugeOutput = displayedText.length > 2_000_000;
+
   const handleCopy = async () => {
     if (!displayedText) return;
-    await navigator.clipboard.writeText(displayedText);
-    setCopied(true);
-    onNotify('Copied output to clipboard', { tone: 'success' });
-    window.setTimeout(() => setCopied(false), 1800);
+    if (displayedText.length > 5_000_000) {
+      onNotify(
+        `Output is ${formatBytes(displayedText.length)} — too large for most clipboards (may freeze or cut off). Use Download and Upload / ZIP in Restore instead.`,
+        { tone: 'warning' },
+      );
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(displayedText);
+      setCopied(true);
+      if (isHugeOutput) {
+        onNotify(
+          `Copied ${formatBytes(displayedText.length)}. Note: some apps/clipboards cut off text over 128 KB — Download is safer for large files.`,
+          { tone: 'warning' },
+        );
+      } else {
+        onNotify('Copied output to clipboard', { tone: 'success' });
+      }
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      onNotify('Clipboard copy failed on this device for such a large text. Use Download instead.', { tone: 'warning' });
+    }
   };
 
   const handleDownload = () => {
@@ -687,13 +711,28 @@ export function FileToTextTab({
               </button>
               <button
                 type="button"
-                onClick={() => onSendToRestore(displayedText, lastOriginalBytes, activePackage.header.filename)}
+                onClick={() => {
+                  const useDirectPkg = outputMode === 'package' && (activePackage.header.sizeBytes > 500_000 || displayedText.length > 500_000);
+                  onSendToRestore(
+                    useDirectPkg
+                      ? { text: '', pkg: activePackage, packageFormat: activeFormat }
+                      : { text: displayedText },
+                    lastOriginalBytes,
+                    activePackage.header.filename,
+                  );
+                }}
                 className="tv-btn-primary text-xs"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> Verify & Restore
               </button>
             </div>
           </div>
+
+          {isHugeOutput && (
+            <div className="rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3.5 py-2.5 text-xs text-[var(--warn)]">
+              Large output ({formatBytes(displayedText.length)}). Use <strong>Verify &amp; Restore</strong> directly or <strong>Download</strong> the archive file and open it via <strong>Upload / ZIP</strong> in Restore — copying multi-MB text through a mobile clipboard can crash the browser or cut off the file.
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-1 p-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-[6px]">
@@ -836,8 +875,8 @@ export function FileToTextTab({
             open={qrOpen}
             onClose={() => setQrOpen(false)}
             filename={activePackage.header.filename}
-            serializedText={displayedText}
-            pkg={outputMode === 'package' ? activePackage : null}
+            serializedText={qrOpen ? displayedText : ''}
+            pkg={qrOpen && outputMode === 'package' ? activePackage : null}
           />
         </motion.section>
       )}
