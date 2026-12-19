@@ -1,3 +1,4 @@
+import { toArrayBuffer } from './bytes';
 import {
   assemblePackage,
   buildLosslessArchive,
@@ -96,7 +97,7 @@ function runInWorker(
       reject(new Error('Background worker encountered an unexpected error.'));
     };
 
-    const bufferCopy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const bufferCopy = toArrayBuffer(bytes);
     worker.postMessage(
       {
         id,

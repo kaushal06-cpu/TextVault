@@ -1,5 +1,7 @@
 import { gzip, ungzip } from 'pako';
 import { dump as yamlDump, load as yamlLoad } from 'js-yaml';
+import { base64ToBytes, bytesToBase64, toArrayBuffer } from './bytes';
+export { base64ToBytes, bytesToBase64 } from './bytes';
 import type {
   ChunkIssue,
   EncryptionEnvelope,
@@ -17,33 +19,10 @@ export const APP_VERSION = '1.0.0';
 export const DEFAULT_CHUNK_SIZE = 64 * 1024; // 64 KB of base64 text per chunk
 const KDF_ITERATIONS = 120_000;
 
-/** Safely convert arbitrary-length Uint8Array to base64 without call-stack overflow. */
-export function bytesToBase64(bytes: Uint8Array): string {
-  const CHUNK = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    const slice = bytes.subarray(i, i + CHUNK);
-    binary += String.fromCharCode.apply(null, Array.from(slice));
-  }
-  return btoa(binary);
-}
-
-/** Decode standard base64 string into Uint8Array. */
-export function base64ToBytes(base64: string): Uint8Array {
-  const cleaned = base64.replace(/\s+/g, '');
-  const binary = atob(cleaned);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
 /** Compute lowercase hex SHA-256 checksum via Web Crypto API. */
 export async function sha256Hex(data: Uint8Array | string): Promise<string> {
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  const hash = await crypto.subtle.digest('SHA-256', buffer);
+  const hash = await crypto.subtle.digest('SHA-256', toArrayBuffer(bytes));
   const view = new Uint8Array(hash);
   let out = '';
   for (let i = 0; i < view.length; i += 1) {
@@ -253,11 +232,10 @@ async function deriveAesKey(password: string, salt: Uint8Array): Promise<CryptoK
     false,
     ['deriveKey'],
   );
-  const saltBuf = salt.buffer.slice(salt.byteOffset, salt.byteOffset + salt.byteLength) as ArrayBuffer;
   return crypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
-      salt: saltBuf,
+      salt: toArrayBuffer(salt),
       iterations: KDF_ITERATIONS,
       hash: 'SHA-256',
     },
@@ -274,9 +252,11 @@ export async function encryptChunks(chunks: VaultChunk[], password: string): Pro
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveAesKey(password, salt);
   const payload = new TextEncoder().encode(JSON.stringify(chunks));
-  const plaintextBuf = payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength) as ArrayBuffer;
-  const ivBuf = iv.buffer.slice(iv.byteOffset, iv.byteOffset + iv.byteLength) as ArrayBuffer;
-  const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: ivBuf }, key, plaintextBuf);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    key,
+    toArrayBuffer(payload),
+  );
   return {
     algorithm: 'AES-256-GCM',
     kdf: 'PBKDF2-SHA256',
@@ -293,9 +273,11 @@ export async function decryptChunks(envelope: EncryptionEnvelope, password: stri
   const iv = base64ToBytes(envelope.iv);
   const cipher = base64ToBytes(envelope.ciphertext);
   const key = await deriveAesKey(password, salt);
-  const ivBuf = iv.buffer.slice(iv.byteOffset, iv.byteOffset + iv.byteLength) as ArrayBuffer;
-  const cipherBuf = cipher.buffer.slice(cipher.byteOffset, cipher.byteOffset + cipher.byteLength) as ArrayBuffer;
-  const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivBuf }, key, cipherBuf);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    key,
+    toArrayBuffer(cipher),
+  );
   const text = new TextDecoder().decode(plainBuf);
   return JSON.parse(text) as VaultChunk[];
 }

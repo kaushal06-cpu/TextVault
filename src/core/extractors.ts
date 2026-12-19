@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import * as XLSX from 'xlsx';
 import exifr from 'exifr';
+import { toArrayBuffer } from './bytes';
 import { detectMagicBytes, estimateEntropy, formatBytes } from './codec';
 import type {
   ArchiveExtractedContent,
@@ -109,10 +110,12 @@ async function extractImage(bytes: Uint8Array, mimeType: string, filename: strin
   const details: ImageExtractedContent = { source: 'local' };
 
   try {
-    const rawExif = await exifr.parse(
-      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
-      { tiff: true, exif: true, gps: true, icc: true },
-    );
+    const rawExif = await exifr.parse(toArrayBuffer(bytes), {
+      tiff: true,
+      exif: true,
+      gps: true,
+      icc: true,
+    });
     if (rawExif && typeof rawExif === 'object') {
       const cleaned: Record<string, string | number | boolean> = {};
       for (const [k, v] of Object.entries(rawExif)) {
@@ -137,10 +140,7 @@ async function extractImage(bytes: Uint8Array, mimeType: string, filename: strin
   }
 
   if (typeof document !== 'undefined' && typeof Image !== 'undefined') {
-    const blob = new Blob(
-      [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
-      { type: mimeType },
-    );
+    const blob = new Blob([toArrayBuffer(bytes)], { type: mimeType });
     const url = URL.createObjectURL(blob);
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -195,10 +195,7 @@ async function extractVideo(bytes: Uint8Array, mimeType: string, filename: strin
   };
 
   if (typeof document !== 'undefined') {
-    const blob = new Blob(
-      [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
-      { type: mimeType },
-    );
+    const blob = new Blob([toArrayBuffer(bytes)], { type: mimeType });
     const url = URL.createObjectURL(blob);
     try {
       const video = document.createElement('video');
@@ -258,8 +255,8 @@ async function extractAudio(bytes: Uint8Array, mimeType: string): Promise<{ summ
   if (typeof window !== 'undefined' && 'AudioContext' in window) {
     try {
       const ctx = new AudioContext();
-      const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-      const decoded = await ctx.decodeAudioData(copy.slice(0));
+      const copy = toArrayBuffer(bytes);
+      const decoded = await ctx.decodeAudioData(copy);
       details.durationSeconds = Math.round(decoded.duration * 100) / 100;
       details.sampleRate = decoded.sampleRate;
       details.channels = decoded.numberOfChannels;

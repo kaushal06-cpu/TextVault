@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="tvg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="52%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="#0B0E14"/>
+  <g transform="translate(6 6) scale(0.8125)">
+    <path d="M32 6 L54.5 19 L54.5 45 L32 58 L9.5 45 L9.5 19 Z" fill="none" stroke="url(#tvg)" stroke-width="4.4" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M20 22 H34 L44 31 V42 Q44 44 42 44 H22 Q20 44 20 42 Z" fill="none" stroke="url(#tvg)" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M34 22 V31 H44" fill="none" stroke="url(#tvg)" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+    <line x1="25" y1="30" x2="30" y2="30" stroke="url(#tvg)" stroke-width="3.2" stroke-linecap="round"/>
+    <line x1="25" y1="35.5" x2="38.5" y2="35.5" stroke="url(#tvg)" stroke-width="3.2" stroke-linecap="round"/>
+    <line x1="25" y1="40.2" x2="34" y2="40.2" stroke="url(#tvg)" stroke-width="2.8" stroke-linecap="round" opacity="0.65"/>
+  </g>
+</svg>

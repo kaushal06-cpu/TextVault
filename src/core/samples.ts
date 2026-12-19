@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import JSZip from 'jszip';
+import { toArrayBuffer } from './bytes';
 
 export interface SampleSpec {
   id: string;
@@ -77,7 +78,7 @@ async function generateSamplePdf(): Promise<File> {
   page.drawText('Reference: https://example.com/textvault-spec', { x: 56, y: 572, size: 10, font: reg, color: rgb(0.26, 0.22, 0.79) });
 
   const bytes = await doc.save();
-  return new File([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], 'archival-brief.pdf', {
+  return new File([toArrayBuffer(bytes)], 'archival-brief.pdf', {
     type: 'application/pdf',
     lastModified: Date.now(),
   });
@@ -133,7 +134,7 @@ async function generateSampleZip(): Promise<File> {
   zip.file('config/vault.json', JSON.stringify({ compression: 'gzip', checksum: 'sha256' }, null, 2));
   zip.file('notes/checklist.md', '# Checklist\n- Verify Layer A\n- Inspect Layer B\n');
   const bytes = await zip.generateAsync({ type: 'uint8array' });
-  return new File([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], 'starter-kit.zip', {
+  return new File([toArrayBuffer(bytes)], 'starter-kit.zip', {
     type: 'application/zip',
     lastModified: Date.now(),
   });

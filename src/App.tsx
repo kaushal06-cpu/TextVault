@@ -1,12 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { Moon, Sun } from 'lucide-react';
+import { BrandModal } from './components/BrandModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FileToTextTab } from './components/FileToTextTab';
 import { FormatMatrixView } from './components/FormatMatrixView';
 import { HistoryView } from './components/HistoryView';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { TextToFileTab } from './components/TextToFileTab';
+import { TextVaultLogo } from './components/TextVaultLogo';
+import { Toast, type ToastMessage } from './components/Toast';
 import { VerifySuiteView } from './components/VerifySuiteView';
+import { decodeSharePayload } from './core/bytes';
 import { serializePackage } from './core/codec';
 import { clearAllHistory, deleteHistoryEntry, listHistoryEntries, saveHistoryEntry } from './core/historyDb';
 import type { HistoryEntry, OutputFormat, VaultPackage } from './types/vault';
@@ -37,6 +42,11 @@ export default function App() {
   const [activeFormat, setActiveFormat] = useState<OutputFormat>('json');
   const [packageStack, setPackageStack] = useState<VaultPackage[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [brandOpen, setBrandOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastIdRef = useRef(0);
 
   const [restoreSeed, setRestoreSeed] = useState<{
     text: string;
@@ -45,6 +55,46 @@ export default function App() {
   }>({ text: '' });
 
   const activePackage = packageStack.length > 0 ? packageStack[packageStack.length - 1] : null;
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  const notify = useCallback(
+    (
+      text: string,
+      opts?: { tone?: 'neutral' | 'success' | 'warning'; undoLabel?: string; onUndo?: () => void },
+    ) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      const id = ++toastIdRef.current;
+      setToast({
+        id,
+        text,
+        tone: opts?.tone,
+        undoLabel: opts?.undoLabel,
+        onUndo: opts?.onUndo,
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast((cur) => (cur?.id === id ? null : cur));
+        toastTimerRef.current = null;
+      }, 5000);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Apply Tailwind v4 .dark class on <html>
   useEffect(() => {
@@ -61,16 +111,16 @@ export default function App() {
     listHistoryEntries().then(setHistory).catch(() => {});
     fetch('/api/health')
       .then((r) => r.json())
-      .then((d) => setAiAvailable(Boolean(d.aiAvailable)))
+      .then((d: { aiAvailable?: boolean }) => setAiAvailable(Boolean(d.aiAvailable)))
       .catch(() => {});
   }, []);
 
-  // Load package from URL hash (#vault=...) if present
+  // Load package from URL hash (#vault=...) using safe UTF-8 / gzip Base64URL decoder
   useEffect(() => {
     if (!window.location.hash.startsWith('#vault=')) return;
     try {
       const raw = window.location.hash.slice(7);
-      const decoded = decodeURIComponent(escape(atob(raw)));
+      const decoded = decodeSharePayload(raw);
       setRestoreSeed({ text: decoded });
       setTab('restore');
     } catch {
@@ -78,15 +128,33 @@ export default function App() {
     }
   }, []);
 
-  // Keyboard shortcuts (Alt+1..5)
+  // Keyboard shortcuts (Alt+1..5, ?, Esc)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.altKey) return;
-      if (e.key === '1') setTab('encode');
-      else if (e.key === '2') setTab('restore');
-      else if (e.key === '3') setTab('history');
-      else if (e.key === '4') setTab('verify');
-      else if (e.key === '5') setTab('formats');
+      if (e.key === 'Escape') {
+        setBrandOpen(false);
+        setShortcutsOpen(false);
+        return;
+      }
+      if (e.altKey) {
+        if (e.key === '1') setTab('encode');
+        else if (e.key === '2') setTab('restore');
+        else if (e.key === '3') setTab('history');
+        else if (e.key === '4') setTab('verify');
+        else if (e.key === '5') setTab('formats');
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (!isTyping && e.key === '?' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShortcutsOpen((open) => !open);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -122,6 +190,10 @@ export default function App() {
     }
   };
 
+  const handleClearActivePackage = useCallback(() => {
+    setPackageStack([]);
+  }, []);
+
   const handleSendToRestore = (serialized: string, originalBytes?: Uint8Array, originalFilename?: string) => {
     setRestoreSeed({ text: serialized, originalBytes, originalFilename });
     setTab('restore');
@@ -151,6 +223,7 @@ export default function App() {
   const handleClearAllHistory = async () => {
     await clearAllHistory().catch(() => {});
     setHistory([]);
+    notify('History cleared', { tone: 'neutral' });
   };
 
   const handleOpenHistoryEntry = (entry: HistoryEntry) => {
@@ -178,9 +251,10 @@ export default function App() {
                   e.preventDefault();
                   setTab('encode');
                 }}
-                className="font-display text-xl font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+                aria-label="TextVault Home"
+                className="text-slate-900 dark:text-white whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
               >
-                TextVault
+                <TextVaultLogo variant="horizontal" />
               </a>
 
               <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6">
@@ -245,7 +319,7 @@ export default function App() {
                       Every file, preserved as <span className="accent-gradient-text">verifiable text</span>.
                     </h1>
                     <p className="mt-2.5 text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-                      Archive any binary into a dual-layer package — a lossless SHA-256-sealed stream for exact restoration, plus structured human-readable metadata extracted locally in your browser.
+                      Convert any file into a lossless TextVault package, native source text, Data URL, Raw Base64, or SVG wrapper — processed locally in your browser.
                     </p>
                   </div>
                 </div>
@@ -253,10 +327,12 @@ export default function App() {
                 <FileToTextTab
                   onPackageCreated={handlePackageCreated}
                   onSendToRestore={handleSendToRestore}
+                  onNotify={notify}
                   activePackage={activePackage}
                   activeFormat={activeFormat}
                   onFormatChange={setActiveFormat}
                   onUndoPackage={() => setPackageStack((prev) => prev.slice(0, -1))}
+                  onClearActivePackage={handleClearActivePackage}
                   canUndo={packageStack.length > 1}
                   aiAvailable={aiAvailable}
                 />
@@ -268,6 +344,7 @@ export default function App() {
                 initialText={restoreSeed.text}
                 initialOriginalBytes={restoreSeed.originalBytes}
                 initialOriginalFilename={restoreSeed.originalFilename}
+                onNotify={notify}
               />
             )}
 
@@ -289,11 +366,32 @@ export default function App() {
           </main>
 
           <footer className="border-t border-slate-200/80 dark:border-slate-800/80 py-6">
-            <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
               <span>TextVault · Local-first file archival with SHA-256 verification</span>
-              <span>Files never leave your browser unless Cloud AI is explicitly enabled.</span>
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => setBrandOpen(true)}
+                  className="hover:text-slate-900 dark:hover:text-slate-100 underline-offset-4 hover:underline transition-colors"
+                >
+                  Brand &amp; Logos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(true)}
+                  className="hover:text-slate-900 dark:hover:text-slate-100 underline-offset-4 hover:underline transition-colors"
+                >
+                  Shortcuts (?)
+                </button>
+                <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
+                <span className="hidden sm:inline">Private by default</span>
+              </div>
             </div>
           </footer>
+
+          <BrandModal open={brandOpen} onClose={() => setBrandOpen(false)} />
+          <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+          <Toast toast={toast} onDismiss={dismissToast} />
         </div>
       </ErrorBoundary>
     </MotionConfig>
