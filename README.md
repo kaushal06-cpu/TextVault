@@ -1,104 +1,50 @@
 # TextVault
 
-Convert any file (image, video, audio, PDF, DOCX, XLSX, PPTX, SVG, HTML, code, ZIP, or any unknown binary) into verifiable text — and restore almost any text, Data URL, Base64 string, AI JSON wrapper, or TextVault package back into a real file.
+Convert any file into portable, checksum-verified text — and restore any file, text payload, Data URL, Base64 string, SVG, HTML animation, or AI wrapper back into the real file with live previews.
 
-## Output & Import Modes
+## Key Features
 
-### File → Text
-- **TextVault Package** (`JSON`, `YAML`, `Markdown`, `Plain TXT`):
-  - **Layer A (Lossless Archive)**: Raw bytes compressed with gzip (when smaller), Base64-encoded, split into numbered chunks with per-chunk SHA-256 checksums and a whole-file SHA-256 seal. Optional AES-256-GCM encryption via PBKDF2-SHA256 (120,000 iterations). Runs inside a Web Worker.
-  - **Layer B (Extracted Content)**: Local structured metadata & content extraction; optional opt-in server AI enrichment (`/api/ai/analyze`).
-- **Native Text**: Unchanged source text for SVG, HTML, CSS, JS/TS, XML, CSV, MD, JSON, and code — paste straight back to restore byte-identically.
-- **Data URL**: `data:<mime>;base64,...` ready to embed or share.
-- **Raw Base64**: Portable Base64 with automatic magic-byte detection on restore.
-- **SVG Wrapper**: Wraps raster images in `<svg><image href="data:..."/></svg>`. For SVG inputs, includes one-click **Minify** and **Pretty-print**.
+- **Lossless Encode (`File → Text`)**: Compresses raw file bytes (optional gzip), chunks them as Base64 with per-chunk and whole-file SHA-256 verification, optional AES-256-GCM encryption, and structured Layer B metadata. Exports as JSON, YAML, Markdown, plain TXT, Data URL, Raw Base64, or SVG wrapper.
+- **Universal Restore (`Text → File`)**: Accepts TextVault packages, Data URLs, raw or URL-safe Base64, raw text/code/SVG/HTML fragments (including CSS/JS animations), AI JSON wrappers (OpenAI, Gemini, Claude), fenced code blocks in mixed prose, and ZIP bundles of packages. Shows a **"What did you paste?"** detection summary with confidence, SHA-256 copy controls, and extension override.
+- **Live Preview Registry (`Preview / Code / Split`)**:
+  - **HTML / SVG / Animations**: Renders inside a strict `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, restrictive CSP, 2 MB cap) with Reload, Pause Scripts, Device Width (mobile/tablet/desktop), Fullscreen, and Open in New Tab.
+  - **AI Video & Image Generation Briefs**: Explicitly states *"This is a generation brief, not a video file."* Renders a Storyboard view with scene timings, camera, hook, lighting, sound, narration, per-scene copy, and `.md`, `.srt`, `.pdf`, and `.json` exports.
+  - **Markdown**: Sanitized HTML rendering via `marked` + `DOMPurify`.
+  - **CSV / TSV / XLSX**: Sortable spreadsheet table preview.
+  - **JSON / YAML / XML**: Collapsible tree with per-node copy buttons.
+  - **Code**: Line-numbered view with copy code and copy selection.
+  - **Media & PDF**: Native image (with zoom and side-by-side compare), audio, video, and PDF previews.
+- **Copy Everywhere**: Accessible `<CopyButton>` with Clipboard API + `execCommand` fallback, visual check feedback, toast notification, and `aria-live` announcements.
+- **Workspace Tools**:
+  - Warm neutral charcoal dark mode and crisp light mode (`System / Light / Dark`).
+  - Left sidebar navigation (`Encode`, `Restore`, `History`, `Diff`, `Verify`, `Formats`, `Settings`), resizable split panes, breadcrumbs, and status bar.
+  - Command palette (`Ctrl/Cmd+K`), keyboard navigation (`Alt+1..7`, `?`, `Esc`), global drag-and-drop, and clipboard file/image paste.
+  - History library with search, type/size/pinned filters, rename, pin, tags, bulk select/delete, and ZIP export.
+  - Side-by-side Diff viewer comparing two packages or original vs. restored bytes with SHA-256 check.
+  - Offline-ready PWA with install prompt (`en`, `hi`, `gu` localization).
+  - Multi-part QR sharing and gzip-compressed URL-hash links.
 
-### Text → File (Universal Importer)
-Detection runs in order inside `src/core/importer.ts`:
-1. Lenient TextVault packages (JSON, YAML, Markdown, TXT — tolerates code fences, BOM, smart quotes, trailing commas, prose)
-2. Data URLs
-3. Raw Base64 (including URL-safe / unpadded) with magic-byte sniffing
-4. Raw text & code formats + fenced code-block language tags
-5. Foreign AI JSON wrappers (OpenAI `b64_json` / `image_url`, Gemini `inline_data`, Claude `source.base64`, nested arrays, remote URLs with CORS guidance)
-6. Mixed prose with candidate selector
-7. Layer B-only JSON approximate rebuild + JSON field picker fallback
+## Architecture
 
-### Multi-Part QR & Share Links
-- Full archives remain enabled in **Share** via automatic multi-part QR sequences (`TVi/N:...`) with Prev/Next/Auto-play slideshow and a matching **Scan parts** reassembly panel in **Text → File**.
-- Packages over 200 QR parts gracefully offer **Download .txt** / **Copy text**.
-- Share links use gzip + Base64URL with proper UTF-8 encoding (`encodeSharePayload` / `decodeSharePayload`).
+- `src/core/codec.ts` — Layer A lossless compression, chunking, SHA-256, AES-256-GCM encryption, serialization, and verification.
+- `src/core/importer.ts` — Universal text/payload detector (TextVault, HTML fragments, SVG, AI video briefs, AI JSON wrappers, Data URLs, Base64, mixed prose).
+- `src/core/videoBrief.ts` — AI video/image generation brief parser and `.md`/`.srt`/`.pdf`/`.json` exporters.
+- `src/core/zipBatch.ts` — Lazy `JSZip` batch export/import helpers.
+- `src/core/browser.ts` — Clipboard fallback, safe download helper, object URL tracking, clipboard file extraction.
+- `src/core/settings.ts` & `src/core/i18n.ts` — Persistent user preferences and English/Hindi/Gujarati dictionaries.
+- `src/core/qrParts.ts` — Multi-part `TVi/N:` QR splitter and out-of-order reassembler.
+- `src/components/FilePreview.tsx` — MIME/extension-keyed preview registry (`Preview / Code / Split`).
+- `src/components/preview/` — `SandboxPreview`, `StoryboardPreview`, `MarkdownPreview`, `SortableTablePreview`, `DataTreePreview`, and `CodePreview`.
 
-## Folder Structure
-
-```
-public/brand/
-  textvault-icon.svg          # App icon & favicon SVG
-server.ts                     # Express + Vite middleware + opt-in /api/ai/analyze proxy
-src/
-  App.tsx                     # App shell, 3-zone top bar, dark mode, toasts, modals, shortcuts
-  index.css                   # Tailwind v4 (@custom-variant dark), self-hosted fonts & tokens
-  types/vault.ts              # Strict TypeScript schemas for packages & verification reports
-  core/
-    bytes.ts                  # Safe ArrayBuffer, downloadBlob, Base64/Base64URL, gzip share codec
-    codec.ts                  # Lossless archive engine (gzip, SHA-256, AES-256-GCM, parsers)
-    extractors.ts             # Local Layer B extractors (exifr, pdf-lib, JSZip, SheetJS, Web Audio)
-    importer.ts               # 7-stage universal importer & JSON wrapper field picker
-    mime.ts                   # 50+ extension catalog, MIME/language mapping, text-file detection
-    qrParts.ts                # Multi-part QR splitter & reassembler (TVi/N:...)
-    svgTools.ts               # SVG minify, pretty-print, and raster-to-SVG wrapper
-    rebuild.ts                # Layer B-only fallback synthesizer (PDF, DOCX, SRT, CSV, MD, TXT)
-    pipeline.ts               # Web Worker + Layer B + optional AI orchestration
-    samples.ts                # Deterministic specimen generators
-    historyDb.ts              # IndexedDB history storage
-    codec.test.ts             # Unit tests for lossless archive engine
-    textvault.test.ts         # Vitest suite (round-trips, 25+ importer cases, QR parts, SVG, share)
-  workers/
-    archiveWorker.ts          # Off-main-thread compression, chunking, hashing & encryption
-  components/
-    TextVaultLogo.tsx         # Geometric SVG logo mark, horizontal/stacked/icon/mono generators
-    BrandModal.tsx            # Preview & export SVG logo variants on transparent/light/dark
-    ShortcutsModal.tsx        # Keyboard shortcuts dialog
-    Toast.tsx                 # Accessible toast notifications with Undo support
-    FilePreview.tsx           # ErrorBoundary-wrapped preview (image, safe SVG, video, audio, PDF, table, code)
-    ScanPartsPanel.tsx        # Multi-part QR reassembly UI
-    QrShareModal.tsx          # Single/multi-part QR slideshow & gzip share link modal
-    FileToTextTab.tsx         # Universal conversion workbench with Clear All + Undo toast
-    TextToFileTab.tsx         # Universal importer, Detection card, field picker & compare view
-    FileIcon.tsx              # Category-aware live file icons
-    VirtualizedTextViewer.tsx # Syntax-highlighted virtualized JetBrains Mono viewer
-    LayerBInspector.tsx       # Structured metadata, palette, table, and hex dump inspector
-    HistoryView.tsx           # Searchable IndexedDB history with tags and favorites
-    VerifySuiteView.tsx       # Live in-browser SHA-256 round-trip test suite
-    FormatMatrixView.tsx      # File-type, output mode, and importer matrix
-    ErrorBoundary.tsx         # React error boundary with recovery
-```
-
-## Privacy & Security
-
-- All compression, chunking, hashing, encryption, local extraction, universal importing, and restoration run **100% locally in your browser**.
-- Untrusted/user SVGs are rendered safely through sandboxed `<img>` blob URLs — never injected into the DOM.
-- Optional Cloud AI enrichment is **off by default** and never sends files unless toggled on.
-- Server-side `GEMINI_API_KEY` stays strictly in `server.ts` (`store: false` on every call).
-
-## Run, Test & Format
+## Commands
 
 ```bash
-npm install
-npm run dev
-npm test            # Run Vitest unit & importer suites
-npm run lint        # Strict TypeScript check (tsc --noEmit)
-npm run build       # Production Vite build
-npm run format      # Prettier format src/
-npm run format:check
+npm run dev      # Start dev server (Express + Vite middleware on port 3000)
+npm test         # Run Vitest unit test suite
+npm run lint     # Type-check with tsc --noEmit (strict mode)
+npm run build    # Build production bundle to dist/
 ```
 
-## Keyboard Shortcuts
+## Optional Server-Side AI
 
-- `Alt+1` — File → Text
-- `Alt+2` — Text → File
-- `Alt+3` — History
-- `Alt+4` — Verify Suite
-- `Alt+5` — Format Matrix
-- `Ctrl/Cmd+Shift+K` — Clear All in active tab
-- `?` — Open Keyboard Shortcuts sheet
-- `Esc` — Close open dialogs
+Layer B cloud enrichment uses `GEMINI_API_KEY` configured in the server environment (proxied via `/api/ai/analyze`). No raw API key is ever requested or stored in the browser.

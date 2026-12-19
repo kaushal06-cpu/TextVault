@@ -1,183 +1,359 @@
 import { useEffect, useMemo, useState } from 'react';
-import * as XLSX from 'xlsx';
-import { createBytesObjectUrl, toArrayBuffer } from '../core/bytes';
+import { Download, ZoomIn, ZoomOut } from 'lucide-react';
+import { createTrackedObjectUrl, downloadFile, revokeTrackedObjectUrl } from '../core/browser';
+import { bytesToBase64 } from '../core/bytes';
 import { formatBytes } from '../core/codec';
+import type { GenerationBrief } from '../core/videoBrief';
 import type { FileCategory } from '../types/vault';
+import { CopyButton } from './CopyButton';
 import { ErrorBoundary } from './ErrorBoundary';
+import { CodePreview } from './preview/CodePreview';
+import { DataTreePreview } from './preview/DataTreePreview';
+import { MarkdownPreview } from './preview/MarkdownPreview';
+import { SandboxPreview } from './preview/SandboxPreview';
+import { SortableTablePreview } from './preview/SortableTablePreview';
+import { StoryboardPreview } from './preview/StoryboardPreview';
 
-interface FilePreviewProps {
+export type PreviewMode = 'preview' | 'code' | 'split';
+
+type PreviewKind =
+  | 'storyboard'
+  | 'sandbox-html'
+  | 'sandbox-svg'
+  | 'markdown'
+  | 'table'
+  | 'tree-json'
+  | 'tree-yaml'
+  | 'tree-xml'
+  | 'code'
+  | 'image'
+  | 'audio'
+  | 'video'
+  | 'pdf'
+  | 'binary';
+
+/** Central preview registry keyed by MIME type and file extension. */
+export function resolvePreviewKind(mimeType: string, filename: string, category: FileCategory, brief?: GenerationBrief): PreviewKind {
+  if (brief) return 'storyboard';
+  const ext = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : '';
+  const mime = (mimeType || '').toLowerCase();
+
+  if (mime === 'text/html' || ext === 'html' || ext === 'htm') return 'sandbox-html';
+  if (mime === 'image/svg+xml' || ext === 'svg') return 'sandbox-svg';
+  if (mime === 'text/markdown' || ext === 'md' || ext === 'markdown') return 'markdown';
+  if (category === 'xlsx' || ['csv', 'tsv', 'xlsx', 'xls', 'ods'].includes(ext) || mime === 'text/csv') return 'table';
+  if (mime === 'application/json' || ext === 'json') return 'tree-json';
+  if (['application/yaml', 'text/yaml', 'application/x-yaml'].includes(mime) || ['yaml', 'yml'].includes(ext)) return 'tree-yaml';
+  if (['application/xml', 'text/xml'].includes(mime) || ext === 'xml') return 'tree-xml';
+  if (mime.startsWith('image/') || category === 'image') return 'image';
+  if (mime.startsWith('audio/') || category === 'audio') return 'audio';
+  if (mime.startsWith('video/') || category === 'video') return 'video';
+  if (mime === 'application/pdf' || ext === 'pdf' || category === 'pdf') return 'pdf';
+  if (mime.startsWith('text/') || category === 'text') return 'code';
+  return 'binary';
+}
+
+const TEXT_KINDS: Set<PreviewKind> = new Set([
+  'storyboard',
+  'sandbox-html',
+  'sandbox-svg',
+  'markdown',
+  'table',
+  'tree-json',
+  'tree-yaml',
+  'tree-xml',
+  'code',
+]);
+
+export interface FilePreviewProps {
   bytes: Uint8Array;
   filename: string;
   mimeType: string;
   category: FileCategory;
   compareOriginalBytes?: Uint8Array;
+  brief?: GenerationBrief;
+  aiAvailable?: boolean;
+  sandboxNoticeDismissed?: boolean;
+  onDismissSandboxNotice?: () => void;
+  onNotify?: (text: string) => void;
 }
 
-function PreviewContent({
+function PreviewBody({
   bytes,
   filename,
   mimeType,
   category,
   compareOriginalBytes,
+  brief,
+  aiAvailable = false,
+  sandboxNoticeDismissed = false,
+  onDismissSandboxNotice = () => {},
+  onNotify,
 }: FilePreviewProps) {
+  const kind = useMemo(() => resolvePreviewKind(mimeType, filename, category, brief), [mimeType, filename, category, brief]);
+  const isTextLike = TEXT_KINDS.has(kind);
+
+  const [mode, setMode] = useState<PreviewMode>('preview');
   const [objectUrl, setObjectUrl] = useState('');
   const [origUrl, setOrigUrl] = useState('');
+  const [zoom, setZoom] = useState(1);
 
   useEffect(() => {
-    const url = createBytesObjectUrl(bytes, mimeType);
+    setMode('preview');
+    setZoom(1);
+  }, [filename, kind]);
+
+  useEffect(() => {
+    if (isTextLike && kind !== 'table') {
+      setObjectUrl('');
+      return;
+    }
+    const url = createTrackedObjectUrl(bytes, mimeType);
     setObjectUrl(url);
-    return () => {
-      window.setTimeout(() => URL.revokeObjectURL(url), 500);
-    };
-  }, [bytes, mimeType]);
+    return () => revokeTrackedObjectUrl(url, 400);
+  }, [bytes, mimeType, isTextLike, kind]);
 
   useEffect(() => {
     if (!compareOriginalBytes) {
       setOrigUrl('');
       return;
     }
-    const url = createBytesObjectUrl(compareOriginalBytes, mimeType);
+    const url = createTrackedObjectUrl(compareOriginalBytes, mimeType);
     setOrigUrl(url);
-    return () => {
-      window.setTimeout(() => URL.revokeObjectURL(url), 500);
-    };
+    return () => revokeTrackedObjectUrl(url, 400);
   }, [compareOriginalBytes, mimeType]);
 
-  const textSnippet = useMemo(() => {
-    if (
-      category === 'text' ||
-      mimeType.startsWith('text/') ||
-      mimeType === 'image/svg+xml' ||
-      mimeType === 'application/json' ||
-      mimeType === 'application/xml'
-    ) {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, Math.min(bytes.length, 6000)));
-    }
-    return '';
-  }, [bytes, category, mimeType]);
+  const textSource = useMemo(() => {
+    if (!isTextLike && bytes.length > 64_000) return '';
+    if (!isTextLike) return '';
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }, [bytes, isTextLike]);
 
-  const sheetTable = useMemo(() => {
-    const lower = filename.toLowerCase();
-    if (category !== 'xlsx' && !lower.endsWith('.csv') && !lower.endsWith('.tsv')) return null;
-    try {
-      const wb = XLSX.read(toArrayBuffer(bytes), { type: 'array' });
-      const first = wb.SheetNames[0];
-      if (!first) return null;
-      const matrix = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[first], { header: 1, defval: '' });
-      if (matrix.length === 0) return null;
-      return {
-        sheetName: first,
-        headers: (matrix[0] || []).map((v) => String(v ?? '')),
-        rows: matrix.slice(1, 26).map((r) => (r || []).map((v) => String(v ?? ''))),
-      };
-    } catch {
-      return null;
-    }
-  }, [bytes, filename, category]);
-
-  if ((category === 'image' || mimeType.startsWith('image/')) && objectUrl) {
-    return (
-      <div className="space-y-4">
-        <div className={`grid gap-4 ${origUrl ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
-          {origUrl && (
-            <figure className="space-y-1.5">
-              <figcaption className="text-xs text-slate-500 dark:text-slate-400">Original Source</figcaption>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 p-3 flex items-center justify-center min-h-[180px]">
-                <img src={origUrl} alt="Original source preview" className="max-h-72 object-contain rounded-lg" />
-              </div>
-            </figure>
-          )}
-          <figure className="space-y-1.5">
-            {origUrl && (
-              <figcaption className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
-                Restored Output (100% Identical)
-              </figcaption>
-            )}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] dark:bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:14px_14px] p-3 flex items-center justify-center min-h-[180px]">
-              {/* Safe rendering of SVG & raster images via blob URL inside <img> (never innerHTML) */}
-              <img src={objectUrl} alt={`Preview of ${filename}`} className="max-h-72 object-contain rounded-lg" />
+  const renderPrimaryPreview = () => {
+    switch (kind) {
+      case 'storyboard':
+        return brief ? (
+          <ErrorBoundary>
+            <StoryboardPreview brief={brief} aiAvailable={aiAvailable} onNotify={onNotify} />
+          </ErrorBoundary>
+        ) : null;
+      case 'sandbox-html':
+        return (
+          <ErrorBoundary>
+            <SandboxPreview
+              code={textSource}
+              isSvg={false}
+              filename={filename}
+              noticeDismissed={sandboxNoticeDismissed}
+              onDismissNotice={onDismissSandboxNotice}
+            />
+          </ErrorBoundary>
+        );
+      case 'sandbox-svg':
+        return (
+          <ErrorBoundary>
+            <SandboxPreview
+              code={textSource}
+              isSvg
+              filename={filename}
+              noticeDismissed={sandboxNoticeDismissed}
+              onDismissNotice={onDismissSandboxNotice}
+            />
+          </ErrorBoundary>
+        );
+      case 'markdown':
+        return (
+          <ErrorBoundary>
+            <MarkdownPreview text={textSource} />
+          </ErrorBoundary>
+        );
+      case 'table':
+        return (
+          <ErrorBoundary>
+            <SortableTablePreview bytes={bytes} />
+          </ErrorBoundary>
+        );
+      case 'tree-json':
+        return (
+          <ErrorBoundary>
+            <DataTreePreview text={textSource} format="json" onNotify={onNotify} />
+          </ErrorBoundary>
+        );
+      case 'tree-yaml':
+        return (
+          <ErrorBoundary>
+            <DataTreePreview text={textSource} format="yaml" onNotify={onNotify} />
+          </ErrorBoundary>
+        );
+      case 'tree-xml':
+        return (
+          <ErrorBoundary>
+            <DataTreePreview text={textSource} format="xml" onNotify={onNotify} />
+          </ErrorBoundary>
+        );
+      case 'code':
+        return (
+          <ErrorBoundary>
+            <CodePreview code={textSource} onNotify={onNotify} />
+          </ErrorBoundary>
+        );
+      case 'image':
+        return objectUrl ? (
+          <div className="space-y-3">
+            <div className="flex items-center justify-end gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+                aria-label="Zoom out"
+                className="tv-btn-secondary p-1"
+              >
+                <ZoomOut className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                className="tv-btn-secondary px-2 py-0.5 text-[11px] font-mono-data"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+                aria-label="Zoom in"
+                className="tv-btn-secondary p-1"
+              >
+                <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
             </div>
-          </figure>
-        </div>
-        {mimeType === 'image/svg+xml' && textSnippet && (
-          <pre className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono-data text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap max-h-56 overflow-auto vault-scroll">
-            {textSnippet}
-          </pre>
-        )}
-      </div>
-    );
-  }
-
-  if ((category === 'audio' || mimeType.startsWith('audio/')) && objectUrl) {
-    return <audio controls src={objectUrl} className="w-full" />;
-  }
-
-  if ((category === 'video' || mimeType.startsWith('video/')) && objectUrl) {
-    return <video controls src={objectUrl} className="w-full max-h-96 rounded-xl bg-black" />;
-  }
-
-  if ((category === 'pdf' || mimeType === 'application/pdf') && objectUrl) {
-    return (
-      <iframe
-        title={`PDF preview of ${filename}`}
-        src={objectUrl}
-        className="w-full h-96 rounded-xl border border-slate-200 dark:border-slate-800 bg-white"
-      />
-    );
-  }
-
-  if (sheetTable) {
-    return (
-      <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-        <div className="px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800">
-          {sheetTable.sheetName} (showing up to 25 rows)
-        </div>
-        <table className="w-full text-xs text-left">
-          <thead>
-            <tr className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-              {sheetTable.headers.map((h, i) => (
-                <th key={i} className="px-3 py-2 font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                  {h || `Col ${i + 1}`}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {sheetTable.rows.map((row, ri) => (
-              <tr key={ri} className="border-b last:border-b-0 border-slate-100 dark:border-slate-800/70">
-                {row.map((cell, ci) => (
-                  <td key={ci} className="px-3 py-1.5 font-mono-data text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    {cell}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
-
-  if (textSnippet) {
-    return (
-      <pre className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono-data text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap max-h-80 overflow-auto vault-scroll">
-        {textSnippet}
-        {bytes.length > 6000 ? '\n…[preview truncated — full file included in download]' : ''}
-      </pre>
-    );
-  }
+            <div className={`grid gap-3 ${origUrl ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'}`}>
+              {origUrl && (
+                <figure className="space-y-1">
+                  <figcaption className="text-[11px] text-[var(--text-muted)]">Original</figcaption>
+                  <div className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] p-3 flex items-center justify-center min-h-[180px] overflow-auto">
+                    <img src={origUrl} alt="Original file" className="max-h-72 object-contain" />
+                  </div>
+                </figure>
+              )}
+              <figure className="space-y-1">
+                {origUrl && (
+                  <figcaption className="text-[11px] text-[var(--success)] font-medium">Restored (identical bytes)</figcaption>
+                )}
+                <div className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] p-3 flex items-center justify-center min-h-[200px] overflow-auto">
+                  <img
+                    src={objectUrl}
+                    alt={`Preview of ${filename}`}
+                    style={{ transform: `scale(${zoom})`, transformOrigin: 'center' }}
+                    className="max-h-80 object-contain transition-transform duration-150"
+                  />
+                </div>
+              </figure>
+            </div>
+          </div>
+        ) : null;
+      case 'audio':
+        return objectUrl ? (
+          <div className="p-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)]">
+            <audio controls src={objectUrl} className="w-full" />
+          </div>
+        ) : null;
+      case 'video':
+        return objectUrl ? (
+          <video controls src={objectUrl} className="w-full max-h-96 rounded-[6px] border border-[var(--border)] bg-[#0e0f11]" />
+        ) : null;
+      case 'pdf':
+        return objectUrl ? (
+          <iframe
+            title={`PDF preview of ${filename}`}
+            src={objectUrl}
+            className="w-full h-[460px] rounded-[6px] border border-[var(--border)] bg-white"
+          />
+        ) : null;
+      default:
+        return (
+          <div className="p-4 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] text-xs text-[var(--text-muted)]">
+            No inline viewer for <span className="font-mono-data text-[var(--text)]">{filename}</span> ({formatBytes(bytes.length)}). Download to open locally.
+          </div>
+        );
+    }
+  };
 
   return (
-    <p className="text-xs text-slate-600 dark:text-slate-400">
-      Ready to download <span className="font-mono-data text-slate-900 dark:text-slate-100">{filename}</span> ({formatBytes(bytes.length)}).
-    </p>
+    <div className="space-y-2.5">
+      {/* Unified Preview Toolbar: Mode switch + Copy actions + Download */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {isTextLike ? (
+          <div className="inline-flex rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] p-0.5" role="tablist" aria-label="Preview view mode">
+            {(['preview', 'code', 'split'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="tab"
+                aria-selected={mode === m}
+                onClick={() => setMode(m)}
+                className={`px-2.5 py-1 text-[11px] font-medium capitalize rounded-[4px] transition-colors duration-150 ${
+                  mode === m
+                    ? 'bg-[var(--surface)] text-[var(--text)] border border-[var(--border)]'
+                    : 'text-[var(--text-muted)] border border-transparent hover:text-[var(--text)]'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="text-[11px] font-mono-data text-[var(--text-subtle)]">
+            {mimeType} · {formatBytes(bytes.length)}
+          </span>
+        )}
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isTextLike && textSource && (
+            <CopyButton value={textSource} label="Copy source" onCopied={onNotify} />
+          )}
+          <CopyButton
+            value={() => `data:${mimeType || 'application/octet-stream'};base64,${bytesToBase64(bytes)}`}
+            label="Copy data URL"
+            onCopied={onNotify}
+          />
+          <CopyButton
+            value={() => bytesToBase64(bytes)}
+            label="Copy Base64"
+            onCopied={onNotify}
+          />
+          <button
+            type="button"
+            onClick={() => downloadFile(bytes, filename, mimeType)}
+            className="tv-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium"
+          >
+            <Download className="w-3 h-3" aria-hidden="true" />
+            Download
+          </button>
+        </div>
+      </div>
+
+      {/* Rendered Content */}
+      {isTextLike && mode === 'code' ? (
+        <ErrorBoundary>
+          <CodePreview code={textSource} onNotify={onNotify} />
+        </ErrorBoundary>
+      ) : isTextLike && mode === 'split' ? (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+          {renderPrimaryPreview()}
+          <ErrorBoundary>
+            <CodePreview code={textSource} onNotify={onNotify} />
+          </ErrorBoundary>
+        </div>
+      ) : (
+        renderPrimaryPreview()
+      )}
+    </div>
   );
 }
 
 export function FilePreview(props: FilePreviewProps) {
   return (
     <ErrorBoundary>
-      <PreviewContent {...props} />
+      <PreviewBody {...props} />
     </ErrorBoundary>
   );
 }

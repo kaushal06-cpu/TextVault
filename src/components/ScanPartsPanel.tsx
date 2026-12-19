@@ -23,7 +23,7 @@ export function ScanPartsPanel({ onAssembled }: ScanPartsPanelProps) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+        className="tv-btn-secondary text-xs whitespace-nowrap"
       >
         <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
         Scan Parts
@@ -32,16 +32,16 @@ export function ScanPartsPanel({ onAssembled }: ScanPartsPanelProps) {
   }
 
   return (
-    <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-3">
+    <div className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] p-4 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-indigo-950 dark:text-indigo-200">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text)]">
           <QrCode className="w-4 h-4" aria-hidden="true" />
           Multi-Part QR Reassembly (one TVi/N:... string per line)
         </div>
         <button
           type="button"
           onClick={() => setOpen(false)}
-          className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+          className="text-xs text-[var(--text-subtle)] hover:text-[var(--text)]"
         >
           Hide
         </button>
@@ -52,20 +52,20 @@ export function ScanPartsPanel({ onAssembled }: ScanPartsPanelProps) {
         rows={4}
         placeholder={'TV1/3:...\nTV2/3:...\nTV3/3:...'}
         aria-label="Paste scanned multi-part QR strings"
-        className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-2.5 font-mono-data text-xs text-slate-800 dark:text-slate-200"
+        className="tv-input font-mono-data text-xs"
       />
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="font-mono-data text-slate-600 dark:text-slate-300">
+        <div className="font-mono-data text-[var(--text-muted)]">
           {result.expectedTotal > 0 ? (
             <>
               Received {result.receivedIndices.length}/{result.expectedTotal}
               {result.missingIndices.length > 0 && (
-                <span className="text-amber-700 dark:text-amber-400">
+                <span className="text-[var(--warn)]">
                   {' · '}Missing: {result.missingIndices.slice(0, 10).map((n) => `#${n}`).join(', ')}
                 </span>
               )}
               {result.invalidEntries.length > 0 && (
-                <span className="text-rose-700 dark:text-rose-400">
+                <span className="text-[var(--danger)]">
                   {' · '}{result.invalidEntries.length} invalid line(s)
                 </span>
               )}
@@ -82,7 +82,7 @@ export function ScanPartsPanel({ onAssembled }: ScanPartsPanelProps) {
             setPartsText('');
             setOpen(false);
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg accent-gradient-bg text-white font-medium disabled:opacity-45"
+          className="tv-btn-primary text-xs disabled:opacity-45"
         >
           <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
           Reassemble & Load

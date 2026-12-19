@@ -16,15 +16,15 @@ function highlightLine(line: string, format: OutputFormat) {
     const kv = line.match(/^(\s*)("[^"]+")(\s*:\s*)(.*)$/);
     if (kv) {
       const [, indent, key, colon, value] = kv;
-      let valClass = 'text-slate-700 dark:text-slate-300';
-      if (value.startsWith('"')) valClass = 'text-teal-700 dark:text-teal-300';
-      else if (/^-?\d/.test(value)) valClass = 'text-amber-700 dark:text-amber-300';
-      else if (/^(true|false|null)/.test(value)) valClass = 'text-rose-700 dark:text-rose-300';
+      let valClass = 'text-[var(--text-muted)]';
+      if (value.startsWith('"')) valClass = 'text-[var(--success)]';
+      else if (/^-?\d/.test(value)) valClass = 'text-[var(--warn)]';
+      else if (/^(true|false|null)/.test(value)) valClass = 'text-[var(--danger)]';
       return (
         <>
           {indent}
-          <span className="text-indigo-700 dark:text-indigo-300">{key}</span>
-          <span className="text-slate-400">{colon}</span>
+          <span className="text-[var(--accent-text)]">{key}</span>
+          <span className="text-[var(--text-subtle)]">{colon}</span>
           <span className={valClass}>{value.length > 260 ? `${value.slice(0, 260)}…` : value}</span>
         </>
       );
@@ -39,9 +39,9 @@ function highlightLine(line: string, format: OutputFormat) {
       return (
         <>
           {indent}
-          <span className="text-indigo-700 dark:text-indigo-300">{key}</span>
-          <span className="text-slate-400">{colon}</span>
-          <span className="text-teal-700 dark:text-teal-300">{val.length > 260 ? `${val.slice(0, 260)}…` : val}</span>
+          <span className="text-[var(--accent-text)]">{key}</span>
+          <span className="text-[var(--text-subtle)]">{colon}</span>
+          <span className="text-[var(--success)]">{val.length > 260 ? `${val.slice(0, 260)}…` : val}</span>
         </>
       );
     }
@@ -49,22 +49,22 @@ function highlightLine(line: string, format: OutputFormat) {
 
   if (format === 'markdown') {
     if (line.startsWith('#')) {
-      return <span className="font-semibold text-indigo-700 dark:text-indigo-300">{line}</span>;
+      return <span className="font-semibold text-[var(--accent-text)]">{line}</span>;
     }
     if (line.startsWith('```')) {
-      return <span className="text-amber-700 dark:text-amber-300">{line}</span>;
+      return <span className="text-[var(--warn)]">{line}</span>;
     }
   }
 
   if (format === 'txt') {
     if (line.startsWith('===== ') || line.startsWith('CHUNK ') || line.startsWith('END_CHUNK ')) {
-      return <span className="font-semibold text-indigo-700 dark:text-indigo-300">{line}</span>;
+      return <span className="font-semibold text-[var(--accent-text)]">{line}</span>;
     }
     if (line.startsWith('HEADER:') || line.startsWith('LAYER_B:') || line.startsWith('LAYER_A_ENCRYPTED:')) {
       const idx = line.indexOf(':');
       return (
         <>
-          <span className="font-semibold text-teal-700 dark:text-teal-300">{line.slice(0, idx + 1)}</span>
+          <span className="font-semibold text-[var(--success)]">{line.slice(0, idx + 1)}</span>
           <span>{line.slice(idx + 1, idx + 240)}{line.length > idx + 240 ? '…' : ''}</span>
         </>
       );
@@ -107,9 +107,9 @@ export function VirtualizedTextViewer({ text, format, height = 420 }: Virtualize
   };
 
   return (
-    <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-slate-50/80 dark:bg-slate-950/70">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono-data">
+    <div className="border border-[var(--border)] rounded-[6px] overflow-hidden bg-[var(--surface-2)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border)] bg-[var(--surface)]">
+        <div className="flex items-center gap-2 text-xs text-[var(--text-subtle)] font-mono-data">
           <span>{format.toUpperCase()}</span>
           <span aria-hidden="true">·</span>
           <span>{lines.length.toLocaleString()} lines</span>
@@ -118,7 +118,7 @@ export function VirtualizedTextViewer({ text, format, height = 420 }: Virtualize
         </div>
         <div className="flex items-center gap-2">
           <div className="relative flex items-center">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" aria-hidden="true" />
+            <Search className="w-3.5 h-3.5 text-[var(--text-subtle)] absolute left-2.5 pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               value={query}
@@ -126,14 +126,14 @@ export function VirtualizedTextViewer({ text, format, height = 420 }: Virtualize
               onKeyDown={(e) => e.key === 'Enter' && jumpToFirstMatch()}
               placeholder="Find in text…"
               aria-label="Find in serialized output"
-              className="pl-8 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 w-40 focus:w-52 transition-[width] outline-none"
+              className="pl-8 pr-2.5 py-1 text-xs rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text)] w-40 focus:w-52 transition-[width] outline-none"
             />
           </div>
           {query.trim() && (
             <button
               type="button"
               onClick={jumpToFirstMatch}
-              className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap shrink-0 font-mono-data"
+              className="text-xs text-[var(--accent-text)] hover:underline whitespace-nowrap shrink-0 font-mono-data"
             >
               {totalMatches.length} hit{totalMatches.length === 1 ? '' : 's'}
             </button>
@@ -143,10 +143,10 @@ export function VirtualizedTextViewer({ text, format, height = 420 }: Virtualize
             onClick={() => setWrap((w) => !w)}
             aria-label={wrap ? 'Disable line wrap' : 'Enable line wrap'}
             aria-pressed={wrap}
-            className={`p-1.5 rounded-lg border text-xs transition-colors ${
+            className={`p-1.5 rounded-[6px] border text-xs transition-colors ${
               wrap
-                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
-                : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                : 'border-[var(--border)] text-[var(--text-subtle)] hover:text-[var(--text)]'
             }`}
           >
             <WrapText className="w-3.5 h-3.5" aria-hidden="true" />
@@ -172,13 +172,13 @@ export function VirtualizedTextViewer({ text, format, height = 420 }: Virtualize
                 <div
                   key={lineNum}
                   className={`flex px-3 ${
-                    isMatch ? 'bg-amber-100/70 dark:bg-amber-900/30' : 'hover:bg-slate-200/40 dark:hover:bg-slate-800/40'
+                    isMatch ? 'bg-[var(--warn-bg)]' : 'hover:bg-[var(--surface-3)]/50'
                   }`}
                 >
-                  <span className="select-none w-12 pr-3 text-right text-slate-400 dark:text-slate-600 shrink-0">
+                  <span className="select-none w-12 pr-3 text-right text-[var(--text-subtle)] shrink-0">
                     {lineNum + 1}
                   </span>
-                  <span className={`text-slate-800 dark:text-slate-200 ${wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`}>
+                  <span className={`text-[var(--text)] ${wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre'}`}>
                     {highlightLine(line, format)}
                   </span>
                 </div>

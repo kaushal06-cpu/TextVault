@@ -378,10 +378,10 @@ export function FileToTextTab({
             setDragActive(false);
             handleFilesSelected(e.dataTransfer.files);
           }}
-          className={`relative rounded-2xl border-2 border-dashed transition-all p-8 sm:p-10 text-center ${
+          className={`relative rounded-[8px] border-2 border-dashed transition-all p-8 sm:p-10 text-center ${
             dragActive
-              ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30 scale-[1.005]'
-              : 'border-slate-300 dark:border-slate-700/90 bg-white dark:bg-slate-900 hover:border-indigo-400 dark:hover:border-indigo-500/70'
+              ? 'border-[var(--accent)] bg-[var(--accent-soft)] scale-[1.005]'
+              : 'border-[var(--border-strong)] bg-[var(--surface)] hover:border-[var(--accent)] dark:hover:border-[var(--accent)]/70'
           }`}
         >
           <input
@@ -393,27 +393,27 @@ export function FileToTextTab({
             aria-label="Choose any files to convert"
           />
 
-          <div className="mx-auto mb-4 w-14 h-14 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center">
+          <div className="mx-auto mb-4 w-14 h-14 rounded-[8px] bg-[var(--surface-2)] flex items-center justify-center">
             {stagedFiles.length > 0 ? (
               <FileBadgeIcon category={detectCategory(stagedFiles[0].name, stagedFiles[0].type)} size="lg" />
             ) : (
-              <Upload className="w-6 h-6 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+              <Upload className="w-6 h-6 text-[var(--accent-text)]" aria-hidden="true" />
             )}
           </div>
 
           {stagedFiles.length === 0 ? (
             <>
-              <h2 className="font-display text-2xl sm:text-[28px] font-semibold text-slate-900 dark:text-slate-100">
+              <h2 className="font-display text-2xl sm:text-[28px] font-semibold text-[var(--text)]">
                 Drop any file to archive as text
               </h2>
-              <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-xl mx-auto leading-relaxed">
+              <p className="mt-2 text-sm text-[var(--text-muted)] max-w-xl mx-auto leading-relaxed">
                 Every extension accepted — images, SVG, video, audio, PDFs, Office files, code, ZIP archives, or custom binaries.
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-5 py-2.5 rounded-xl accent-gradient-bg text-white text-sm font-medium shadow-sm hover:opacity-95 whitespace-nowrap"
+                  className="tv-btn-primary text-sm px-5 py-2.5 whitespace-nowrap"
                 >
                   Select Any File
                 </button>
@@ -422,22 +422,22 @@ export function FileToTextTab({
                     type="button"
                     onClick={handleClearAll}
                     aria-label="Clear all files and output"
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                    className="tv-btn-secondary text-sm px-4 py-2.5 whitespace-nowrap"
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
                     Clear All
                   </button>
                 )}
               </div>
-              <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800/80">
-                <p className="text-xs text-slate-500 dark:text-slate-400 mb-2.5">Or load a built-in specimen</p>
+              <div className="mt-6 pt-5 border-t border-[var(--border)]">
+                <p className="text-xs text-[var(--text-subtle)] mb-2.5">Or load a built-in specimen</p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   {SAMPLE_SPECS.map((spec) => (
                     <button
                       key={spec.id}
                       type="button"
                       onClick={() => handleLoadSample(spec.id)}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 dark:hover:border-indigo-500 whitespace-nowrap"
+                      className="tv-btn-secondary text-xs whitespace-nowrap"
                     >
                       {spec.label}
                     </button>
@@ -447,10 +447,10 @@ export function FileToTextTab({
             </>
           ) : (
             <div className="max-w-2xl mx-auto">
-              <h2 className="font-display text-2xl font-semibold text-slate-900 dark:text-slate-100">
+              <h2 className="font-display text-2xl font-semibold text-[var(--text)]">
                 {stagedFiles.length === 1 ? stagedFiles[0].name : `${stagedFiles.length} files staged`}
               </h2>
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono-data">
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs text-[var(--text-subtle)] font-mono-data">
                 <span>{formatBytes(stagedFiles.reduce((sum, f) => sum + f.size, 0))}</span>
                 {estimate && (
                   <>
@@ -468,7 +468,7 @@ export function FileToTextTab({
                   type="button"
                   disabled={isProcessing}
                   onClick={handleConvert}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl accent-gradient-bg text-white text-sm font-medium shadow-sm hover:opacity-95 disabled:opacity-60 whitespace-nowrap"
+                  className="tv-btn-primary text-sm px-5 py-2.5 disabled:opacity-60 whitespace-nowrap"
                 >
                   {isProcessing ? 'Converting…' : stagedFiles.length > 1 ? `Convert ${stagedFiles.length} Files` : 'Convert to Text'}
                   <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -477,7 +477,7 @@ export function FileToTextTab({
                   type="button"
                   disabled={isProcessing}
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  className="tv-btn-secondary text-sm px-4 py-2.5 whitespace-nowrap"
                 >
                   Change File
                 </button>
@@ -486,7 +486,7 @@ export function FileToTextTab({
                   disabled={isProcessing}
                   onClick={handleClearAll}
                   aria-label="Clear all staged files and output"
-                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-sm font-medium text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-[6px] text-sm font-medium text-[var(--danger)] hover:bg-[var(--danger-bg)] whitespace-nowrap"
                 >
                   <Trash2 className="w-4 h-4" aria-hidden="true" />
                   Clear All
@@ -497,30 +497,30 @@ export function FileToTextTab({
         </div>
 
         {/* Aligned Options Row */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 grid grid-cols-1 md:grid-cols-4 gap-5 items-start">
+        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 grid grid-cols-1 md:grid-cols-4 gap-5 items-start">
           <div>
-            <label htmlFor="tv-compression" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+            <label htmlFor="tv-compression" className="block text-xs font-medium text-[var(--text-subtle)] mb-1.5">
               Compression
             </label>
             <select
               id="tv-compression"
               value={compression}
               onChange={(e) => setCompression(e.target.value as 'gzip' | 'none')}
-              className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-medium text-slate-900 dark:text-slate-100"
+              className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text)]"
             >
               <option value="gzip">gzip (smaller output)</option>
               <option value="none">None (raw Base64)</option>
             </select>
           </div>
           <div>
-            <label htmlFor="tv-chunk-size" className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+            <label htmlFor="tv-chunk-size" className="block text-xs font-medium text-[var(--text-subtle)] mb-1.5">
               Chunk Size
             </label>
             <select
               id="tv-chunk-size"
               value={chunkSize}
               onChange={(e) => setChunkSize(Number(e.target.value))}
-              className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-medium text-slate-900 dark:text-slate-100"
+              className="w-full h-9 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text)]"
             >
               <option value={32768}>32 KB (chat/email safe)</option>
               <option value={65536}>64 KB (balanced default)</option>
@@ -528,15 +528,15 @@ export function FileToTextTab({
             </select>
           </div>
           <div>
-            <span className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">Security</span>
-            <label className="h-9 inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+            <span className="block text-xs font-medium text-[var(--text-subtle)] mb-1.5">Security</span>
+            <label className="h-9 inline-flex items-center gap-2 text-xs font-medium text-[var(--text)] cursor-pointer">
               <input
                 type="checkbox"
                 checked={encryptEnabled}
                 onChange={(e) => setEncryptEnabled(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                className="rounded border-[var(--border-strong)] accent-[var(--accent)]"
               />
-              <Lock className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+              <Lock className="w-3.5 h-3.5 text-[var(--text-subtle)]" aria-hidden="true" />
               AES-256 Encryption
             </label>
             {encryptEnabled && (
@@ -546,24 +546,24 @@ export function FileToTextTab({
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Password (min 4 chars)"
                 aria-label="Archive encryption password"
-                className="mt-1.5 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                className="mt-1.5 tv-input text-xs"
               />
             )}
           </div>
           <div>
-            <span className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1.5">Privacy</span>
-            <label className="h-9 inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+            <span className="block text-xs font-medium text-[var(--text-subtle)] mb-1.5">Privacy</span>
+            <label className="h-9 inline-flex items-center gap-2 text-xs font-medium text-[var(--text)] cursor-pointer">
               <input
                 type="checkbox"
                 checked={aiEnabled}
                 onChange={(e) => setAiEnabled(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                className="rounded border-[var(--border-strong)] accent-[var(--accent)]"
               />
-              <Cloud className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+              <Cloud className="w-3.5 h-3.5 text-[var(--text-subtle)]" aria-hidden="true" />
               Opt-in Cloud AI Layer B
             </label>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-              {aiAvailable ? 'Off by default. Sends file for OCR/scene/transcript.' : 'Local only (server AI key not set).'}
+            <p className="text-[11px] text-[var(--text-subtle)] leading-snug">
+              {aiAvailable ? 'Off by default. Sends file for OCR/scene/transcript.' : 'Local only (enable opt-in AI in Settings).'}
             </p>
           </div>
         </div>
@@ -574,53 +574,53 @@ export function FileToTextTab({
               initial={{ opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
-              className="rounded-2xl border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/70 dark:bg-indigo-950/30 p-4"
+              className="rounded-[8px] border border-[var(--border)] bg-[var(--accent-soft)] p-4"
             >
               <div className="flex items-center justify-between gap-4 text-xs mb-2">
-                <span className="font-medium text-indigo-950 dark:text-indigo-200">{stage}</span>
+                <span className="font-medium text-[var(--text)]">{stage}</span>
                 <div className="flex items-center gap-3">
-                  <span className="font-mono-data text-indigo-700 dark:text-indigo-300">{progress}%</span>
+                  <span className="font-mono-data text-[var(--accent-text)]">{progress}%</span>
                   <button
                     type="button"
                     onClick={() => abortRef.current?.abort()}
-                    className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300 hover:underline font-medium"
+                    className="inline-flex items-center gap-1 text-[var(--danger)] hover:underline font-medium"
                   >
                     <StopCircle className="w-3.5 h-3.5" aria-hidden="true" />
                     Cancel
                   </button>
                 </div>
               </div>
-              <div className="h-2 rounded-full bg-indigo-100 dark:bg-indigo-950 overflow-hidden">
-                <div className="h-full accent-gradient-bg transition-all duration-150" style={{ width: `${Math.max(3, progress)}%` }} />
+              <div className="h-2 rounded-full bg-[var(--surface-3)] overflow-hidden">
+                <div className="h-full bg-[var(--accent)] transition-all duration-150" style={{ width: `${Math.max(3, progress)}%` }} />
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
         {batchJobs.length > 0 && (
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Batch Queue</h3>
+          <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)]">
+              <h3 className="text-sm font-semibold text-[var(--text)]">Batch Queue</h3>
               <button
                 type="button"
                 disabled={!batchJobs.some((j) => j.status === 'done')}
                 onClick={handleDownloadBatchBundle}
-                className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-40"
+                className="text-xs font-medium text-[var(--accent-text)] hover:underline disabled:opacity-40"
               >
                 Download All as Bundle
               </button>
             </div>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            <div className="divide-y divide-[var(--border)]">
               {batchJobs.map((job) => (
                 <div key={job.id} className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs">
                   <div className="flex items-center gap-3 min-w-0">
                     <FileBadgeIcon category={job.category} size="sm" />
                     <div className="min-w-0">
-                      <div className="font-medium text-slate-900 dark:text-slate-100 truncate">{job.filename}</div>
-                      <div className="text-slate-500 dark:text-slate-400 font-mono-data">{formatBytes(job.sizeBytes)} · {job.stage}</div>
+                      <div className="font-medium text-[var(--text)] truncate">{job.filename}</div>
+                      <div className="text-[var(--text-subtle)] font-mono-data">{formatBytes(job.sizeBytes)} · {job.stage}</div>
                     </div>
                   </div>
-                  <span className="font-mono-data shrink-0 text-slate-600 dark:text-slate-300">
+                  <span className="font-mono-data shrink-0 text-[var(--text-muted)]">
                     {job.status === 'done' ? 'Verified' : job.status === 'processing' ? `${job.progress}%` : job.status}
                   </span>
                 </div>
@@ -630,12 +630,12 @@ export function FileToTextTab({
         )}
 
         {error && (
-          <div role="alert" className="rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-sm text-rose-800 dark:text-rose-200">
+          <div role="alert" className="rounded-[6px] border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-sm text-[var(--danger)]">
             {error}
           </div>
         )}
         {aiWarning && (
-          <div className="rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
+          <div className="rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] px-4 py-3 text-xs text-[var(--warn)]">
             {aiWarning}
           </div>
         )}
@@ -646,22 +646,22 @@ export function FileToTextTab({
           ref={outputRef}
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          className="scroll-mt-20 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5"
+          className="scroll-mt-20 rounded-[8px] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6 space-y-5"
         >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[var(--border)]">
             <div className="flex items-start gap-3.5 min-w-0">
               <FileBadgeIcon category={activePackage.header.category} size="md" />
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <h3 className="font-display text-xl font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  <h3 className="font-display text-xl font-semibold text-[var(--text)] truncate">
                     {activePackage.header.filename}
                   </h3>
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--success)]">
                     <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
                     SHA-256 Sealed
                   </span>
                 </div>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono-data break-all">
+                <p className="mt-0.5 text-xs text-[var(--text-subtle)] font-mono-data break-all">
                   {formatBytes(activePackage.header.sizeBytes)} → {formatBytes(displayedText.length)} output
                   {' · '}{activePackage.header.chunkCount} chunk{activePackage.header.chunkCount === 1 ? '' : 's'}
                   {' · '}{activePackage.header.sha256.slice(0, 12)}…
@@ -671,24 +671,24 @@ export function FileToTextTab({
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {canUndo && (
-                <button type="button" onClick={onUndoPackage} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">
+                <button type="button" onClick={onUndoPackage} className="tv-btn-secondary text-xs">
                   <Undo2 className="w-3.5 h-3.5" aria-hidden="true" /> Undo
                 </button>
               )}
-              <button type="button" onClick={handleCopy} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+              <button type="button" onClick={handleCopy} className="tv-btn-secondary text-xs">
+                {copied ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Copy className="w-3.5 h-3.5" />}
                 {copied ? 'Copied' : 'Copy'}
               </button>
-              <button type="button" onClick={() => setQrOpen(true)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">
+              <button type="button" onClick={() => setQrOpen(true)} className="tv-btn-secondary text-xs">
                 <QrCode className="w-3.5 h-3.5" aria-hidden="true" /> QR / Share
               </button>
-              <button type="button" onClick={handleDownload} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90">
+              <button type="button" onClick={handleDownload} className="tv-btn-secondary text-xs">
                 <Download className="w-3.5 h-3.5" aria-hidden="true" /> Download
               </button>
               <button
                 type="button"
                 onClick={() => onSendToRestore(displayedText, lastOriginalBytes, activePackage.header.filename)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg accent-gradient-bg text-white text-xs font-medium hover:opacity-95"
+                className="tv-btn-primary text-xs"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> Verify & Restore
               </button>
@@ -696,7 +696,7 @@ export function FileToTextTab({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-[6px]">
               {([
                 ['text', 'Text Output'],
                 ['layerB', 'Layer B: Content'],
@@ -706,10 +706,10 @@ export function FileToTextTab({
                   key={key}
                   type="button"
                   onClick={() => setInspectorView(key)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded-[4px] whitespace-nowrap ${
                     inspectorView === key
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
+                      ? 'bg-[var(--surface)] text-[var(--text)] border border-[var(--border)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
                   {label}
@@ -719,11 +719,11 @@ export function FileToTextTab({
 
             {inspectorView === 'text' && (
               <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg overflow-x-auto">
+                <div className="flex items-center gap-1 p-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-[6px] overflow-x-auto">
                   <button
                     type="button"
                     onClick={() => setOutputMode('package')}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${outputMode === 'package' ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm' : 'text-slate-500'}`}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-[4px] whitespace-nowrap ${outputMode === 'package' ? 'bg-[var(--surface)] text-[var(--accent-text)] border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}
                   >
                     Package
                   </button>
@@ -731,7 +731,7 @@ export function FileToTextTab({
                     <button
                       type="button"
                       onClick={() => setOutputMode('native-text')}
-                      className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${outputMode === 'native-text' ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm' : 'text-slate-500'}`}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-[4px] whitespace-nowrap ${outputMode === 'native-text' ? 'bg-[var(--surface)] text-[var(--accent-text)] border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}
                     >
                       Native Text
                     </button>
@@ -741,14 +741,14 @@ export function FileToTextTab({
                       <button
                         type="button"
                         onClick={() => setOutputMode('data-url')}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${outputMode === 'data-url' ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm' : 'text-slate-500'}`}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-[4px] whitespace-nowrap ${outputMode === 'data-url' ? 'bg-[var(--surface)] text-[var(--accent-text)] border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}
                       >
                         Data URL
                       </button>
                       <button
                         type="button"
                         onClick={() => setOutputMode('raw-base64')}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${outputMode === 'raw-base64' ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm' : 'text-slate-500'}`}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-[4px] whitespace-nowrap ${outputMode === 'raw-base64' ? 'bg-[var(--surface)] text-[var(--accent-text)] border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}
                       >
                         Raw Base64
                       </button>
@@ -758,7 +758,7 @@ export function FileToTextTab({
                     <button
                       type="button"
                       onClick={() => setOutputMode('svg-wrapper')}
-                      className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${outputMode === 'svg-wrapper' ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm' : 'text-slate-500'}`}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-[4px] whitespace-nowrap ${outputMode === 'svg-wrapper' ? 'bg-[var(--surface)] text-[var(--accent-text)] border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}
                     >
                       SVG Wrapper
                     </button>
@@ -766,16 +766,16 @@ export function FileToTextTab({
                 </div>
 
                 {outputMode === 'package' && (
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                  <div className="flex items-center gap-1 p-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-[6px]">
                     {(['json', 'yaml', 'markdown', 'txt'] as const).map((fmt) => (
                       <button
                         key={fmt}
                         type="button"
                         onClick={() => onFormatChange(fmt)}
-                        className={`px-2 py-1 text-xs font-mono-data uppercase font-medium rounded-md ${
+                        className={`px-2 py-1 text-xs font-mono-data uppercase font-medium rounded-[4px] ${
                           activeFormat === fmt
-                            ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm'
-                            : 'text-slate-500'
+                            ? 'bg-[var(--surface)] text-[var(--accent-text)] border border-[var(--border)]'
+                            : 'text-[var(--text-muted)]'
                         }`}
                       >
                         {fmt === 'markdown' ? 'MD' : fmt}
@@ -789,7 +789,7 @@ export function FileToTextTab({
                     aria-label="SVG formatting"
                     value={svgStyle}
                     onChange={(e) => setSvgStyle(e.target.value as 'original' | 'pretty' | 'minified')}
-                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-200"
+                    className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--text)]"
                   >
                     <option value="original">Original SVG</option>
                     <option value="pretty">Pretty-printed</option>
@@ -803,16 +803,16 @@ export function FileToTextTab({
           {inspectorView === 'text' && <VirtualizedTextViewer text={displayedText} format={viewerFormat} height={420} />}
           {inspectorView === 'layerB' && <LayerBInspector layerB={activePackage.layerB} />}
           {inspectorView === 'chunks' && (
-            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+            <div className="overflow-x-auto border border-[var(--border)] rounded-[6px]">
               {activePackage.layerA?.encryption ? (
-                <div className="p-5 text-sm text-indigo-950 dark:text-indigo-200 bg-indigo-50/60 dark:bg-indigo-950/30">
+                <div className="p-5 text-sm text-[var(--text)] bg-[var(--accent-soft)]">
                   <strong>Chunks Encrypted with AES-256-GCM</strong> — derived via PBKDF2-SHA256 (
                   {activePackage.layerA.encryption.iterations.toLocaleString()} iterations).
                 </div>
               ) : (
                 <table className="w-full text-xs text-left">
                   <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+                    <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]">
                       <th className="px-3 py-2 font-semibold">Chunk</th>
                       <th className="px-3 py-2 font-semibold text-right">Length</th>
                       <th className="px-3 py-2 font-semibold">SHA-256 Checksum</th>
@@ -820,10 +820,10 @@ export function FileToTextTab({
                   </thead>
                   <tbody>
                     {(activePackage.layerA?.chunks || []).map((chunk) => (
-                      <tr key={chunk.index} className="border-b last:border-b-0 border-slate-100 dark:border-slate-800/70">
+                      <tr key={chunk.index} className="border-b last:border-b-0 border-[var(--border)]">
                         <td className="px-3 py-2 font-mono-data">#{chunk.index}</td>
                         <td className="px-3 py-2 font-mono-data text-right">{chunk.length.toLocaleString()} chars</td>
-                        <td className="px-3 py-2 font-mono-data text-slate-500 dark:text-slate-400 break-all">{chunk.sha256}</td>
+                        <td className="px-3 py-2 font-mono-data text-[var(--text-subtle)] break-all">{chunk.sha256}</td>
                       </tr>
                     ))}
                   </tbody>

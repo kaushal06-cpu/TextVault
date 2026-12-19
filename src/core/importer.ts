@@ -1,11 +1,13 @@
 import { base64ToBytes, bytesToBase64, isSafeHttpUrl } from './bytes';
 import { detectCategory, detectMagicBytes, parsePackageText, sha256Hex } from './codec';
 import { getExtensionEntry, languageTagToFileMeta, mimeToExtension } from './mime';
+import { detectGenerationBrief, type GenerationBrief } from './videoBrief';
 import type { FileCategory, OutputFormat, VaultPackage } from '../types/vault';
 
 export type ImportKind =
   | 'textvault-package'
   | 'layerb-only'
+  | 'generation-brief'
   | 'data-url'
   | 'raw-base64'
   | 'text-file'
@@ -33,6 +35,8 @@ export interface ImportCandidate {
   packageFormat?: OutputFormat | 'unknown';
   /** Remote URL when kind is remote-url. */
   remoteUrl?: string;
+  /** Parsed storyboard brief when kind is generation-brief. */
+  brief?: GenerationBrief;
 }
 
 export interface JsonFieldOption {
@@ -184,8 +188,13 @@ function detectTextFormatByContent(text: string): { ext: string; mime: string; c
   if (/(?:^<\?xml[\s\S]*?)?<svg[\s>]/i.test(t) && /<\/svg>/i.test(t)) {
     return { ext: 'svg', mime: 'image/svg+xml', category: 'image', label: 'SVG Vector Image', confidence: 'high' };
   }
-  if (/^<!doctype\s+html/i.test(t) || (/<html[\s>]/i.test(t) && /<\/html>/i.test(t))) {
-    return { ext: 'html', mime: 'text/html', category: 'text', label: 'HTML Document', confidence: 'high' };
+  if (
+    /^<!doctype\s+html/i.test(t) ||
+    (/<html[\s>]/i.test(t) && /<\/html>/i.test(t)) ||
+    (/<(?:style|script|body|head|canvas|div)[\s>]/i.test(t) &&
+      (/<\/(?:style|script|body|head|canvas|div)>/i.test(t) || /@keyframes/i.test(t)))
+  ) {
+    return { ext: 'html', mime: 'text/html', category: 'text', label: 'HTML Document / Animation', confidence: 'high' };
   }
   if (/^<\?xml[\s>]/i.test(t)) {
     return { ext: 'xml', mime: 'application/xml', category: 'text', label: 'XML Document', confidence: 'high' };
@@ -664,48 +673,85 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
     return { status: 'detected', candidates, jsonFields: [] };
   }
 
-  // 4. Direct JSON wrapper inspection (OpenAI, Gemini, Claude, custom AI JSON)
+  // 4. Direct JSON wrapper inspection (AI Generation Briefs, OpenAI, Gemini, Claude, custom AI JSON)
   const parsedJson = tryParseJsonLenient(cleaned);
-  if (parsedJson !== undefined && (cleaned.startsWith('{') || cleaned.startsWith('['))) {
-    walkJsonForCandidates(parsedJson, '$', 0, candidates);
-    const jsonFields = collectJsonStringFields(parsedJson);
+  if (parsedJson !== undefined && (cleaned.startsWith('{') || cleaned.startsWith('[') || /```json/i.test(cleaned))) {
+    const rawJsonBytes = new TextEncoder().encode(
+      typeof parsedJson === 'object' && parsedJson !== null
+        ? JSON.stringify(parsedJson, null, 2)
+        : rawInput.replace(/^\uFEFF/, ''),
+    );
 
-    // Also allow saving the raw JSON itself as a `.json` file!
-    const rawJsonBytes = new TextEncoder().encode(rawInput.replace(/^\uFEFF/, ''));
-    const rawJsonOption: ImportCandidate = {
-      id: 'raw-json-file',
-      kind: 'text-file',
-      label: 'Raw JSON File (.json)',
-      sourceDetail: 'Save the pasted JSON text directly',
-      confidence: candidates.length > 0 ? 'low' : 'medium',
-      filename: 'data.json',
-      extension: 'json',
-      mimeType: 'application/json',
-      category: 'text',
-      sizeBytes: rawJsonBytes.length,
-      bytes: rawJsonBytes,
-    };
-
-    if (candidates.length > 0) {
-      // Rank high-confidence binary/SVG/HTML payloads first
-      candidates.sort((a, b) => {
-        const score = (c: ImportCandidate) =>
-          (c.confidence === 'high' ? 10 : c.confidence === 'medium' ? 5 : 1) +
-          (c.kind === 'data-url' || c.kind === 'json-extracted' ? 4 : 0) +
-          (c.extension === 'svg' || c.category === 'image' || c.category === 'audio' || c.category === 'video' ? 3 : 0);
-        return score(b) - score(a);
-      });
-      candidates.push(rawJsonOption);
-      return { status: 'detected', candidates, jsonFields };
+    const brief = detectGenerationBrief(parsedJson);
+    if (brief) {
+      const briefCandidate: ImportCandidate = {
+        id: 'generation-brief',
+        kind: 'generation-brief',
+        label: brief.kind === 'video-brief' ? 'AI Video Generation Brief (JSON)' : 'AI Image Generation Brief (JSON)',
+        sourceDetail: `This is a generation brief, not a video file · ${brief.scenes.length} scene(s)`,
+        confidence: 'high',
+        filename: makeFilename(brief.title.toLowerCase().replace(/\s+/g, '-'), 'json'),
+        extension: 'json',
+        mimeType: 'application/json',
+        category: 'text',
+        sizeBytes: rawJsonBytes.length,
+        bytes: rawJsonBytes,
+        brief,
+      };
+      const rawJsonOption: ImportCandidate = {
+        id: 'raw-json-file',
+        kind: 'text-file',
+        label: 'Raw JSON File (.json)',
+        sourceDetail: 'Save the raw JSON text directly',
+        confidence: 'medium',
+        filename: makeFilename(brief.title.toLowerCase().replace(/\s+/g, '-'), 'json'),
+        extension: 'json',
+        mimeType: 'application/json',
+        category: 'text',
+        sizeBytes: rawJsonBytes.length,
+        bytes: rawJsonBytes,
+      };
+      return { status: 'detected', candidates: [briefCandidate, rawJsonOption], jsonFields: [] };
     }
 
-    const keys = isRecord(parsedJson) ? Object.keys(parsedJson).slice(0, 8) : ['array'];
-    return {
-      status: 'no-payload',
-      candidates: [rawJsonOption],
-      jsonFields,
-      errorMessage: `Found JSON with keys (${keys.join(', ')}) but no automatic file payload. Select a field below to extract it, or save the raw JSON as data.json.`,
-    };
+    if (cleaned.startsWith('{') || cleaned.startsWith('[')) {
+      walkJsonForCandidates(parsedJson, '$', 0, candidates);
+      const jsonFields = collectJsonStringFields(parsedJson);
+
+      const rawJsonOption: ImportCandidate = {
+        id: 'raw-json-file',
+        kind: 'text-file',
+        label: 'Raw JSON File (.json)',
+        sourceDetail: 'Save the pasted JSON text directly',
+        confidence: candidates.length > 0 ? 'low' : 'medium',
+        filename: 'data.json',
+        extension: 'json',
+        mimeType: 'application/json',
+        category: 'text',
+        sizeBytes: rawJsonBytes.length,
+        bytes: rawJsonBytes,
+      };
+
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => {
+          const score = (c: ImportCandidate) =>
+            (c.confidence === 'high' ? 10 : c.confidence === 'medium' ? 5 : 1) +
+            (c.kind === 'data-url' || c.kind === 'json-extracted' ? 4 : 0) +
+            (c.extension === 'svg' || c.category === 'image' || c.category === 'audio' || c.category === 'video' ? 3 : 0);
+          return score(b) - score(a);
+        });
+        candidates.push(rawJsonOption);
+        return { status: 'detected', candidates, jsonFields };
+      }
+
+      const keys = isRecord(parsedJson) ? Object.keys(parsedJson).slice(0, 8) : ['array'];
+      return {
+        status: 'no-payload',
+        candidates: [rawJsonOption],
+        jsonFields,
+        errorMessage: `Found JSON with keys (${keys.join(', ')}) but no binary or media payload. Next step: select a field below to extract it as a file, or download the raw JSON as data.json.`,
+      };
+    }
   }
 
   // 5. Mixed text: look for fenced code blocks, embedded data URLs, or inline SVG

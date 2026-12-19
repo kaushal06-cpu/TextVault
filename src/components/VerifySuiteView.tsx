@@ -146,10 +146,10 @@ export function VerifySuiteView() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h2 className="font-display text-2xl sm:text-[28px] font-semibold text-slate-900 dark:text-slate-100">
+          <h2 className="font-display text-2xl sm:text-[28px] font-semibold text-[var(--text)]">
             Round-Trip Verification Suite
           </h2>
-          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-2xl">
+          <p className="text-sm text-[var(--text-muted)] mt-1 max-w-2xl">
             Run live end-to-end checks directly in your browser. Every supported file category is converted into text, serialized, parsed, restored, and checked for a byte-identical SHA-256 match.
           </p>
         </div>
@@ -157,7 +157,7 @@ export function VerifySuiteView() {
           type="button"
           disabled={running}
           onClick={runSuite}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl accent-gradient-bg text-white text-sm font-medium shadow-sm hover:opacity-95 disabled:opacity-60 whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-sm font-medium shadow-sm hover:opacity-95 disabled:opacity-60 whitespace-nowrap shrink-0"
         >
           <Play className="w-4 h-4" aria-hidden="true" />
           {running ? 'Running Tests…' : 'Run All Checks'}
@@ -165,40 +165,40 @@ export function VerifySuiteView() {
       </div>
 
       {results.length > 0 && (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-          <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-mono-data">
-            <span className="font-semibold text-slate-900 dark:text-slate-100">
+        <div className="rounded-[8px] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+          <div className="px-5 py-3 border-b border-[var(--border)] flex items-center justify-between text-xs font-mono-data">
+            <span className="font-semibold text-[var(--text)]">
               {passCount} / {results.length} Passed
             </span>
-            <span className="text-slate-500 dark:text-slate-400">
+            <span className="text-[var(--text-subtle)]">
               Total: {results.reduce((s, r) => s + r.durationMs, 0)} ms
             </span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-                  <th className="px-4 py-2.5 font-semibold text-slate-700 dark:text-slate-300">Test Case</th>
-                  <th className="px-4 py-2.5 font-semibold text-slate-700 dark:text-slate-300">SHA-256 Verification</th>
-                  <th className="px-4 py-2.5 font-semibold text-slate-700 dark:text-slate-300 text-right">Size</th>
-                  <th className="px-4 py-2.5 font-semibold text-slate-700 dark:text-slate-300 text-right">Time</th>
-                  <th className="px-4 py-2.5 font-semibold text-slate-700 dark:text-slate-300 text-right">Result</th>
+                <tr className="border-b border-[var(--border)] bg-[var(--surface-2)]">
+                  <th className="px-4 py-2.5 font-semibold text-[var(--text-muted)]">Test Case</th>
+                  <th className="px-4 py-2.5 font-semibold text-[var(--text-muted)]">SHA-256 Verification</th>
+                  <th className="px-4 py-2.5 font-semibold text-[var(--text-muted)] text-right">Size</th>
+                  <th className="px-4 py-2.5 font-semibold text-[var(--text-muted)] text-right">Time</th>
+                  <th className="px-4 py-2.5 font-semibold text-[var(--text-muted)] text-right">Result</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <tbody className="divide-y divide-[var(--border)]">
                 {results.map((r) => (
                   <tr key={r.name}>
                     <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">{r.name}</div>
-                      <div className="text-slate-500 dark:text-slate-400 mt-0.5">{r.detail}</div>
+                      <div className="font-medium text-[var(--text)]">{r.name}</div>
+                      <div className="text-[var(--text-subtle)] mt-0.5">{r.detail}</div>
                     </td>
-                    <td className="px-4 py-3 font-mono-data text-[11px] text-slate-500 dark:text-slate-400">
+                    <td className="px-4 py-3 font-mono-data text-[11px] text-[var(--text-subtle)]">
                       {r.expectedSha.slice(0, 14)}{r.expectedSha.length > 14 ? '…' : ''} → {r.actualSha.slice(0, 14)}{r.actualSha.length > 14 ? '…' : ''}
                     </td>
-                    <td className="px-4 py-3 font-mono-data text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                    <td className="px-4 py-3 font-mono-data text-right text-[var(--text-muted)] whitespace-nowrap">
                       {formatBytes(r.sizeBytes)}
                     </td>
-                    <td className="px-4 py-3 font-mono-data text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                    <td className="px-4 py-3 font-mono-data text-right text-[var(--text-muted)] whitespace-nowrap">
                       {r.durationMs} ms
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -223,7 +223,7 @@ export function VerifySuiteView() {
       )}
 
       {results.length === 0 && !running && (
-        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-12 text-center text-sm text-slate-500 dark:text-slate-400">
+        <div className="rounded-[8px] border border-dashed border-[var(--border-strong)] bg-[var(--surface)] p-12 text-center text-sm text-[var(--text-subtle)]">
           Click <strong>Run All Checks</strong> above to execute all 8 browser-side round-trip, encryption, and tamper-detection tests.
         </div>
       )}

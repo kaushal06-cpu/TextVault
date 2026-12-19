@@ -294,3 +294,136 @@ describe('SVG tools', () => {
     expect(wrapped).toContain('<image');
   });
 });
+
+describe('HTML animation detection, AI video-brief storyboard, preview registry & ZIP batch', () => {
+  it('detects HTML CSS/JS animation fragments as html and routes to sandbox-html', async () => {
+    const { resolvePreviewKind } = await import('../components/FilePreview');
+    const vartaFixture = [
+      '<style>',
+      '  body { margin: 0; background: #0e0f11; display: grid; place-items: center; height: 100vh; }',
+      '  .pulse { width: 96px; height: 96px; border-radius: 50%; background: #3b82f6; animation: beat 1.2s ease-in-out infinite; }',
+      '  @keyframes beat { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.18); } }',
+      '</style>',
+      '<div class="pulse" aria-label="Animated pulse"></div>',
+      '<canvas id="wave" width="320" height="80"></canvas>',
+      '<script>const c = document.getElementById("wave").getContext("2d"); c.fillStyle = "#3b82f6"; c.fillRect(0, 38, 320, 4);</script>',
+    ].join('\n');
+
+    const res = detectImportCandidates(vartaFixture);
+    expect(res.status).toBe('detected');
+    const htmlCand = res.candidates.find((c) => c.extension === 'html');
+    expect(htmlCand).toBeDefined();
+    expect(htmlCand?.mimeType).toBe('text/html');
+    expect(htmlCand?.confidence).toBe('high');
+    expect(resolvePreviewKind('text/html', htmlCand?.filename || 'anim.html', 'text')).toBe('sandbox-html');
+  });
+
+  it('detects AI video-brief JSON as generation-brief (not video) and exports md, srt, json & valid PDF', async () => {
+    const { briefToJson, briefToMarkdown, briefToPdfBytes, briefToSrt } = await import('./videoBrief');
+    const { resolvePreviewKind } = await import('../components/FilePreview');
+
+    const waterDropFixture = JSON.stringify(
+      {
+        title: 'World Inside a Water Drop',
+        summary: 'Macro cinematic journey revealing refraction and microscopic life inside a single drop of rain.',
+        aspect_ratio: '9:16',
+        duration: '12s',
+        video_prompt: 'Ultra-macro cinematic shot entering a sunlit water drop suspended on a fern leaf, volumetric caustics, smooth push-in.',
+        negative_prompt: 'blurry, text watermark, low resolution, jitter',
+        scenes: [
+          {
+            title: 'Hanging Drop',
+            timing: '0:00-0:04',
+            camera: 'Slow macro push-in, 100mm lens',
+            hook: 'An entire miniature ocean hangs from one leaf tip.',
+            lighting: 'Golden backlight with crisp rim glow',
+            sound: 'Soft rain ambience and single crystalline chime',
+            narration: 'Look closely at what falls from the sky.',
+            prompt: 'Sunlit dewdrop trembling on green fern tip, shallow depth of field.',
+          },
+          {
+            title: 'Caustic Universe',
+            timing: '0:04-0:08',
+            camera: 'Orbit drift inside refraction sphere',
+            hook: 'Light bends into cathedral arcs.',
+            lighting: 'Refracted cyan-gold prismatic caustics',
+            sound: 'Deep resonant hydrophone hum',
+            narration: 'Inside, light folds into shifting geometry.',
+            prompt: 'Internal macro view of water droplet refracting sunlight into crisp arcs.',
+          },
+          {
+            title: 'Impact Ripple',
+            timing: '0:08-0:12',
+            camera: 'High-speed 1000fps tilt down',
+            hook: 'One millisecond rewrites the surface.',
+            lighting: 'Clean overcast studio top light',
+            sound: 'Slow-motion water plink with airy tail',
+            narration: 'And in a heartbeat, it joins the stream.',
+            prompt: 'Ultra slow motion droplet hitting calm dark water creating concentric ripples.',
+          },
+        ],
+      },
+      null,
+      2,
+    );
+
+    const res = detectImportCandidates(waterDropFixture);
+    expect(res.status).toBe('detected');
+    const briefCand = res.candidates.find((c) => c.kind === 'generation-brief');
+    expect(briefCand).toBeDefined();
+    expect(briefCand?.brief).toBeDefined();
+    expect(briefCand?.category).not.toBe('video');
+    expect(briefCand?.mimeType).toBe('application/json');
+    expect(briefCand?.brief?.scenes).toHaveLength(3);
+    expect(resolvePreviewKind('application/json', 'brief.json', 'text', briefCand?.brief)).toBe('storyboard');
+
+    const md = briefToMarkdown(briefCand!.brief!);
+    expect(md).toContain('# World Inside a Water Drop');
+    expect(md).toContain('Hanging Drop');
+    expect(md).toContain('Negative prompt');
+
+    const srt = briefToSrt(briefCand!.brief!);
+    expect(srt).toContain('00:00:00,000 --> 00:00:04,000');
+    expect(srt).toContain('00:00:08,000 --> 00:00:12,000');
+    expect(srt).toContain('Look closely at what falls from the sky.');
+
+    const jsonOut = briefToJson(briefCand!.brief!);
+    expect(JSON.parse(jsonOut).title).toBe('World Inside a Water Drop');
+
+    const pdfBytes = await briefToPdfBytes(briefCand!.brief!);
+    const pdfHeader = new TextDecoder().decode(pdfBytes.slice(0, 5));
+    expect(pdfHeader).toBe('%PDF-');
+    expect(pdfBytes.length).toBeGreaterThan(500);
+  });
+
+  it('routes all MIME types and extensions cleanly in resolvePreviewKind', async () => {
+    const { resolvePreviewKind } = await import('../components/FilePreview');
+    expect(resolvePreviewKind('text/html', 'index.html', 'text')).toBe('sandbox-html');
+    expect(resolvePreviewKind('image/svg+xml', 'mark.svg', 'image')).toBe('sandbox-svg');
+    expect(resolvePreviewKind('text/markdown', 'README.md', 'text')).toBe('markdown');
+    expect(resolvePreviewKind('text/csv', 'data.csv', 'text')).toBe('table');
+    expect(resolvePreviewKind('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'book.xlsx', 'xlsx')).toBe('table');
+    expect(resolvePreviewKind('application/json', 'data.json', 'text')).toBe('tree-json');
+    expect(resolvePreviewKind('application/yaml', 'config.yaml', 'text')).toBe('tree-yaml');
+    expect(resolvePreviewKind('application/xml', 'feed.xml', 'text')).toBe('tree-xml');
+    expect(resolvePreviewKind('image/png', 'photo.png', 'image')).toBe('image');
+    expect(resolvePreviewKind('audio/mpeg', 'song.mp3', 'audio')).toBe('audio');
+    expect(resolvePreviewKind('video/mp4', 'clip.mp4', 'video')).toBe('video');
+    expect(resolvePreviewKind('application/pdf', 'doc.pdf', 'pdf')).toBe('pdf');
+    expect(resolvePreviewKind('text/plain', 'notes.txt', 'text')).toBe('code');
+    expect(resolvePreviewKind('application/octet-stream', 'blob.bin', 'unknown')).toBe('binary');
+  });
+
+  it('round-trips package text files through exportEntriesAsZip and importTextFilesFromZip', async () => {
+    const { exportEntriesAsZip, importTextFilesFromZip } = await import('./zipBatch');
+    const zipBytes = await exportEntriesAsZip([
+      { filename: 'alpha.tv.json', content: '{"hello":"alpha"}' },
+      { filename: 'alpha.tv.json', content: '{"hello":"alpha-duplicate"}' },
+      { filename: 'beta.tv.md', content: '# Beta' },
+    ]);
+    const extracted = await importTextFilesFromZip(zipBytes);
+    expect(extracted).toHaveLength(3);
+    expect(extracted.map((e) => e.name).sort()).toEqual(['alpha.tv-1.json', 'alpha.tv.json', 'beta.tv.md']);
+    expect(extracted.find((e) => e.name === 'beta.tv.md')?.text).toBe('# Beta');
+  });
+});
