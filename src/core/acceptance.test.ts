@@ -17,8 +17,10 @@ import { buildDataUrl, detectImportCandidates } from './importer';
 import { checkBinaryIntegrity, checkMarkupIntegrity } from './integrity';
 import { reassembleQrParts, splitIntoQrParts } from './qrParts';
 import { rebuildFromLayerB } from './rebuild';
-import { minifySvg, prettyPrintSvg, wrapImageInSvg } from './svgTools';
+import { renderMatplotlibScript } from './matplotlibRenderer';
+import { extractTopLevelSvgs, minifySvg, prepareSvgForRender, prettyPrintSvg, wrapImageInSvg } from './svgTools';
 import { briefToJson, briefToMarkdown, briefToPdfBytes, briefToSrt, detectGenerationBrief } from './videoBrief';
+import { buildCleanPythonScript, buildColabNotebook, detectVideoScript } from './videoScript';
 import { exportFilesAsZip, importTextFilesFromZip } from './zipBatch';
 
 function makeLayerB(summary = 'Acceptance test fixture'): VaultLayerB {
@@ -373,5 +375,210 @@ describe('TextVault acceptance suite', () => {
     expect(restored.report.valid).toBe(true);
     expect(restored.report.actualSha256).toBe(expectedSha);
     expect(restored.bytes?.length).toBe(size);
+  });
+
+  it('detects Python Stable Video Diffusion scripts, exports Colab .ipynb and clean .py, and routes to video-script preview', () => {
+    const sampleScript = `# Install dependencies
+!pip install -q diffusers transformers accelerate safetensors
+!pip install -q imageio[ffmpeg]
+
+import torch
+from diffusers import StableVideoDiffusionPipeline
+from diffusers.utils import load_image, export_to_video
+from PIL import Image
+import requests
+from io import BytesIO
+
+image_url = "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?w=1024"
+response = requests.get(image_url)
+image = Image.open(BytesIO(response.content)).convert("RGB")
+image = image.resize((1024, 576))
+
+pipe = StableVideoDiffusionPipeline.from_pretrained(
+    "stabilityai/stable-video-diffusion-img2vid-xt",
+    torch_dtype=torch.float16,
+    variant="fp16"
+)
+pipe.enable_model_cpu_offload()
+
+frames = pipe(
+    image,
+    decode_chunk_size=4,
+    num_frames=25,
+    motion_bucket_id=180,
+    noise_aug_strength=0.05
+).frames[0]
+
+export_to_video(frames, "viral_instagram_video.mp4", fps=7)
+`;
+
+    const info = detectVideoScript(sampleScript);
+    expect(info).not.toBeNull();
+    expect(info?.modelId).toBe('stabilityai/stable-video-diffusion-img2vid-xt');
+    expect(info?.outputFilename).toBe('viral_instagram_video.mp4');
+    expect(info?.resolution).toEqual({ width: 1024, height: 576 });
+    expect(info?.numFrames).toBe(25);
+    expect(info?.fps).toBe(7);
+    expect(info?.durationSec).toBe(3.6);
+    expect(info?.imageUrls[0]).toBe('https://images.unsplash.com/photo-1441974231531-c6227db76b6e?w=1024');
+    expect(info?.pipCommands.length).toBe(2);
+    expect(info?.hasGpuRequirement).toBe(true);
+
+    const det = detectImportCandidates(sampleScript);
+    expect(det.candidates[0]?.kind).toBe('video-script');
+    expect(resolvePreviewKind('text/x-python', 'viral_instagram_video.py', 'text', undefined, det.candidates[0]?.videoScript)).toBe('video-script');
+
+    const ipynb = JSON.parse(buildColabNotebook(info!));
+    expect(ipynb.nbformat).toBe(4);
+    expect(ipynb.metadata.accelerator).toBe('GPU');
+    expect(ipynb.cells.length).toBe(4);
+    expect(ipynb.cells[3].source.join('')).toContain('viral_instagram_video.mp4');
+
+    const cleanPy = buildCleanPythonScript(sampleScript);
+    expect(cleanPy).not.toMatch(/^!pip /m);
+    expect(cleanPy).toContain('# Run in terminal first: pip install -q diffusers');
+  });
+
+  it('normalizes viewBox-only SVGs and separates multiple pasted SVGs cleanly', () => {
+    const svgOne = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs>
+  <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#090c35"/><stop offset="1" stop-color="#061d42"/></linearGradient>
+  <filter id="shadow"><feGaussianBlur stdDeviation="8"/></filter>
+</defs>
+<rect width="1024" height="1024" rx="100" fill="url(#bg)"/>
+<text x="512" y="880" text-anchor="middle" filter="url(#shadow)">VARTA</text>
+</svg>`;
+    const svgTwo = `<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1024 1024">
+<circle cx="512" cy="512" r="460" fill="#2c8f52"/>
+<text x="512" y="820" text-anchor="middle">STORIES • RHYMES</text>
+</svg>`;
+
+    // Single viewBox-only SVG normalization
+    const prep1 = prepareSvgForRender(svgOne);
+    expect(prep1.width).toBe(1024);
+    expect(prep1.height).toBe(1024);
+    expect(prep1.markup).toContain('width="1024"');
+    expect(prep1.markup).toContain('height="1024"');
+    expect(prep1.markup).toContain('xmlns="http://www.w3.org/2000/svg"');
+
+    // Strips XML prolog and adds missing xmlns
+    const prep2 = prepareSvgForRender(svgTwo);
+    expect(prep2.markup.startsWith('<?xml')).toBe(false);
+    expect(prep2.markup).toContain('xmlns="http://www.w3.org/2000/svg"');
+
+    // Replaces percentage dimensions without creating duplicate width/height attrs
+    const prepPct = prepareSvgForRender('<svg width="100%" height="100%" viewBox="0 0 800 600"><rect/></svg>');
+    expect((prepPct.markup.match(/\bwidth=/g) || []).length).toBe(1);
+    expect((prepPct.markup.match(/\bheight=/g) || []).length).toBe(1);
+    expect(prepPct.markup).toContain('width="800"');
+
+    // Adds viewBox when only explicit pixel width/height exist
+    const prepNoVb = prepareSvgForRender('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect/></svg>');
+    expect(prepNoVb.markup).toContain('viewBox="0 0 320 180"');
+
+    // Single SVG detection
+    const singleDet = detectImportCandidates(svgOne);
+    expect(singleDet.candidates.length).toBe(1);
+    expect(singleDet.candidates[0]?.confidence).toBe('high');
+    expect(singleDet.candidates[0]?.extension).toBe('svg');
+    expect(singleDet.candidates[0]?.integrity?.truncated).toBe(false);
+    expect(singleDet.candidates[0]?.label).toContain('VARTA');
+    expect(singleDet.candidates[0]?.label).toContain('1024×1024');
+    expect(resolvePreviewKind('image/svg+xml', 'artwork.svg', 'image')).toBe('sandbox-svg');
+
+    // Two SVGs pasted together -> 2 separate standalone candidates, NO concatenated broken SVG
+    const multiDet = detectImportCandidates(`${svgOne}\n\n${svgTwo}`);
+    expect(multiDet.candidates.length).toBe(2);
+    expect(multiDet.candidates[0]?.filename).toBe('artwork-1.svg');
+    expect(multiDet.candidates[1]?.filename).toBe('artwork-2.svg');
+    for (const c of multiDet.candidates) {
+      const txt = new TextDecoder().decode(c.bytes!);
+      expect((txt.match(/<svg\b/gi) || []).length).toBe(1);
+      expect((txt.match(/<\/svg>/gi) || []).length).toBe(1);
+      expect(c.confidence).toBe('high');
+    }
+
+    // Nested <svg> stays a single top-level block
+    const nested = `<svg viewBox="0 0 100 100"><svg x="10" y="10" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg></svg>`;
+    expect(extractTopLevelSvgs(nested).length).toBe(1);
+  });
+
+  it('renders Python matplotlib patch scripts directly into z-ordered SVG artwork', () => {
+    const mplScript = `import matplotlib.pyplot as plt
+import matplotlib.patches as patches
+import numpy as np
+
+fig, ax = plt.subplots(figsize=(12, 9), dpi=150)
+ax.set_xlim(0, 1200)
+ax.set_ylim(0, 900)
+ax.set_aspect('equal')
+ax.axis('off')
+
+sky_extent = [0, 1200, 450, 900]
+ax.imshow(np.array([[ [163/255, 218/255, 248/255], [198/255, 235/255, 253/255] ]]),
+          extent=sky_extent, aspect='auto', interpolation='bicubic', zorder=1)
+
+def draw_cloud(ax, cx, cy, blobs, zorder=2):
+    for rx, ry, dx, dy in blobs:
+        cloud = patches.Ellipse((cx + dx, cy + dy), rx * 2, ry * 2, color='white', zorder=zorder)
+        ax.add_patch(cloud)
+
+draw_cloud(ax, 150, 800, [(60, 45, 0, 0), (50, 40, -40, -10)])
+
+ground = patches.Polygon([[0, 420], [1200, 420], [1200, 0], [0, 0]], color='#A1D45A', zorder=4)
+ax.add_patch(ground)
+
+hut_wall = patches.Rectangle((126, 350), 108, 50.4, color='#EAD6B8', ec='#8C6F4B', lw=2, zorder=6)
+ax.add_patch(hut_wall)
+
+bx, by = 600, 380
+head = patches.Ellipse((bx, by + 160), 140, 130, color='#E5A675', ec='#7A4A28', lw=2.5, zorder=15)
+ax.add_patch(head)
+
+pleat_lines = [
+    [[bx, by - 50], [bx - 10, by - 195]],
+    [[bx - 10, by - 50], [bx - 30, by - 195]],
+]
+for p in pleat_lines:
+    ax.plot([p[0][0], p[1][0]], [p[0][1], p[1][1]], color='#CC4400', lw=2.5, zorder=11)
+
+laddoo = patches.Circle((bx - 142, by + 230), 24, color='#FFAE19', ec='#B26B00', lw=2.5, zorder=15)
+ax.add_patch(laddoo)
+
+plt.tight_layout()
+plt.savefig("chota_bheem_animated.png", bbox_inches='tight', pad_inches=0)
+plt.show()
+`;
+
+    const rendered = renderMatplotlibScript(mplScript);
+    expect(rendered).not.toBeNull();
+    expect(rendered?.width).toBe(1200);
+    expect(rendered?.height).toBe(900);
+    expect(rendered?.outputFilename).toBe('chota_bheem_animated.png');
+    expect(rendered?.elementCount).toBeGreaterThanOrEqual(8);
+    expect(rendered?.svg).toContain('linearGradient');
+    expect(rendered?.svg).toContain('rgb(163,218,248)');
+    expect(rendered?.svg).toContain('#A1D45A');
+    expect(rendered?.svg).toContain('#FFAE19');
+    expect(rendered?.svg).toContain('<polyline');
+    // Head at data coords (bx=600, by+160=540) -> SVG coords (600, 900-540=360)
+    expect(rendered?.svg).toContain('cx="600" cy="360"');
+
+    // Verify z-order: gradient sky (z=1) appears before ground (z=4) which appears before head (z=15)
+    const skyPos = rendered!.svg.indexOf('url(#mpl-grad-1)');
+    const groundPos = rendered!.svg.indexOf('#A1D45A');
+    const headPos = rendered!.svg.indexOf('#E5A675');
+    expect(skyPos).toBeGreaterThan(0);
+    expect(groundPos).toBeGreaterThan(skyPos);
+    expect(headPos).toBeGreaterThan(groundPos);
+
+    // Verify importer promotes rendered image above raw .py source
+    const det = detectImportCandidates(mplScript);
+    expect(det.candidates[0]?.extension).toBe('svg');
+    expect(det.candidates[0]?.mimeType).toBe('image/svg+xml');
+    expect(det.candidates[0]?.filename).toBe('chota_bheem_animated.svg');
+    expect(det.candidates[0]?.confidence).toBe('high');
+    expect(det.candidates[1]?.extension).toBe('py');
   });
 });

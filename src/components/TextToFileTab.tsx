@@ -696,6 +696,11 @@ export function TextToFileTab({
                 )}
               </div>
               <p className="text-xs text-[var(--text-muted)] mt-0.5">{activeCandidate.sourceDetail}</p>
+              {activeCandidate.kind === 'video-script' && (
+                <p className="text-[11px] text-[var(--warn)] mt-1">
+                  Renaming the extension to <span className="font-mono-data">.mp4</span> only renames text — use <strong>Colab Notebook (.ipynb)</strong> to run the AI model or <strong>Render motion preview (.webm)</strong> below.
+                </p>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -885,6 +890,7 @@ export function TextToFileTab({
           category={resolvedEntry?.category || activeCandidate.category}
           compareOriginalBytes={initialOriginalBytes}
           brief={activeCandidate.brief}
+          videoScript={activeCandidate.videoScript}
           integrity={activeCandidate.integrity}
           aiAvailable={aiAvailable}
           sandboxNoticeDismissed={sandboxNoticeDismissed}

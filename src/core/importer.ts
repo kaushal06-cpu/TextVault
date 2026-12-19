@@ -2,13 +2,17 @@ import { base64ToBytes, bytesToBase64, isSafeHttpUrl } from './bytes';
 import { detectCategory, detectMagicBytes, parsePackageText, sha256Hex } from './codec';
 import { checkBinaryIntegrity, checkMarkupIntegrity, type IntegrityResult } from './integrity';
 import { getExtensionEntry, languageTagToFileMeta, mimeToExtension } from './mime';
+import { renderMatplotlibScript } from './matplotlibRenderer';
+import { extractTopLevelSvgs } from './svgTools';
 import { detectGenerationBrief, type GenerationBrief } from './videoBrief';
+import { detectVideoScript, type VideoScriptInfo } from './videoScript';
 import type { FileCategory, OutputFormat, VaultPackage } from '../types/vault';
 
 export type ImportKind =
   | 'textvault-package'
   | 'layerb-only'
   | 'generation-brief'
+  | 'video-script'
   | 'data-url'
   | 'raw-base64'
   | 'text-file'
@@ -38,6 +42,8 @@ export interface ImportCandidate {
   remoteUrl?: string;
   /** Parsed storyboard brief when kind is generation-brief. */
   brief?: GenerationBrief;
+  /** Parsed Python/Colab video script info when kind is video-script. */
+  videoScript?: VideoScriptInfo;
   /** Binary/markup integrity diagnostics (truncation, missing end markers, cutoff hint). */
   integrity?: IntegrityResult;
 }
@@ -851,20 +857,28 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
     }
   }
 
-  // Embedded <svg>...</svg> inside prose without fences
+  // Embedded <svg>...</svg> block(s) inside text/prose without fences
+  let extractedSvgCount = 0;
   if (cleaned.length <= HUGE_INPUT_THRESHOLD && !candidates.some((c) => c.extension === 'svg')) {
-    const svgMatch = cleaned.match(/<svg[\s\S]*?<\/svg>/i);
-    if (svgMatch) {
-      const svgText = svgMatch[0];
+    const svgBlocks = extractTopLevelSvgs(cleaned, 12);
+    extractedSvgCount = svgBlocks.length;
+    svgBlocks.forEach((block, idx) => {
+      const svgText = block.svg;
       const bytes = new TextEncoder().encode(svgText);
       const integrity = checkMarkupIntegrity(svgText, 'svg');
+      const dimPart = block.dimensions ? `${block.dimensions.width}×${block.dimensions.height}` : '';
+      const metaParts = [block.label, dimPart].filter(Boolean).join(' · ');
+      const isMultiple = svgBlocks.length > 1;
+      const label = isMultiple
+        ? `SVG Vector #${idx + 1}${metaParts ? ` (${metaParts})` : ''}`
+        : `SVG Vector Image${metaParts ? ` (${metaParts})` : ''}`;
       candidates.push({
-        id: 'inline-svg',
+        id: `inline-svg-${idx}`,
         kind: 'text-file',
-        label: 'Inline SVG Vector (.svg)',
-        sourceDetail: `Extracted <svg> element (${svgText.length} chars)`,
+        label,
+        sourceDetail: `Extracted <svg> element (${svgText.length.toLocaleString()} chars${dimPart ? `, ${dimPart}` : ''})`,
         confidence: integrity.truncated ? 'low' : 'high',
-        filename: 'vector.svg',
+        filename: isMultiple ? `artwork-${idx + 1}.svg` : 'artwork.svg',
         extension: 'svg',
         mimeType: 'image/svg+xml',
         category: 'image',
@@ -872,13 +886,88 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
         bytes,
         integrity,
       });
-    }
+    });
+  }
+
+  // 5b. Python / Colab video-generation scripts (e.g. StableVideoDiffusionPipeline, diffusers, moviepy)
+  const videoScript = detectVideoScript(cleaned);
+  if (videoScript) {
+    const scriptBytes = new TextEncoder().encode(rawInput.replace(/^\uFEFF/, ''));
+    const stem = videoScript.outputFilename.replace(/\.[^.]+$/, '') || 'video_script';
+    candidates.push({
+      id: 'python-video-script',
+      kind: 'video-script',
+      label: 'Python Video Script (.py / Colab)',
+      sourceDetail: `Executable script, not a video file · target ${videoScript.outputFilename} (Colab .ipynb & motion preview ready)`,
+      confidence: 'high',
+      filename: makeFilename(stem, 'py'),
+      extension: 'py',
+      mimeType: 'text/x-python',
+      category: 'text',
+      sizeBytes: scriptBytes.length,
+      bytes: scriptBytes,
+      videoScript,
+    });
+    candidates.push({
+      id: 'raw-script-text',
+      kind: 'text-file',
+      label: 'Raw Python Source (.py)',
+      sourceDetail: 'Download the pasted Python code directly',
+      confidence: 'medium',
+      filename: makeFilename(stem, 'py'),
+      extension: 'py',
+      mimeType: 'text/x-python',
+      category: 'text',
+      sizeBytes: scriptBytes.length,
+      bytes: scriptBytes,
+    });
+    return { status: 'detected', candidates, jsonFields: [] };
+  }
+
+  // 5c. Python matplotlib vector drawing scripts (render directly to SVG + PNG export!)
+  const mplRender = renderMatplotlibScript(cleaned);
+  if (mplRender) {
+    const svgBytes = new TextEncoder().encode(mplRender.svg);
+    const scriptBytes = new TextEncoder().encode(rawInput.replace(/^\uFEFF/, ''));
+    const stem = mplRender.outputFilename.replace(/\.[^.]+$/, '') || 'matplotlib-artwork';
+    candidates.push({
+      id: 'matplotlib-rendered-svg',
+      kind: 'text-file',
+      label: `Generated Image from Matplotlib (${mplRender.width}×${mplRender.height})`,
+      sourceDetail: `Rendered ${mplRender.elementCount} vector shapes from Python script · click Download PNG for ${mplRender.outputFilename}`,
+      confidence: 'high',
+      filename: makeFilename(stem, 'svg'),
+      extension: 'svg',
+      mimeType: 'image/svg+xml',
+      category: 'image',
+      sizeBytes: svgBytes.length,
+      bytes: svgBytes,
+    });
+    candidates.push({
+      id: 'raw-matplotlib-py',
+      kind: 'text-file',
+      label: 'Raw Python Source (.py)',
+      sourceDetail: 'Download the pasted matplotlib script directly',
+      confidence: 'medium',
+      filename: makeFilename(stem, 'py'),
+      extension: 'py',
+      mimeType: 'text/x-python',
+      category: 'text',
+      sizeBytes: scriptBytes.length,
+      bytes: scriptBytes,
+    });
+    return { status: 'detected', candidates, jsonFields: [] };
   }
 
   // 6. Direct raw text format detection (SVG, HTML, XML, CSV, SRT, VTT, ICS, VCF, LaTeX, code, MD, TXT)
   const sniff = detectTextFormatByContent(cleaned);
   const fullTextBytes = new TextEncoder().encode(rawInput.replace(/^\uFEFF/, ''));
-  if (sniff && !candidates.some((c) => c.kind === 'text-file' && c.extension === sniff.ext && c.sizeBytes === fullTextBytes.length)) {
+  const skipConcatenatedSvg = sniff?.ext === 'svg' && extractedSvgCount > 0;
+  if (
+    sniff &&
+    !skipConcatenatedSvg &&
+    !candidates.some((c) => c.kind === 'text-file' && c.extension === sniff.ext && c.sizeBytes === fullTextBytes.length)
+  ) {
     const markupIntegrity =
       sniff.ext === 'html' || sniff.ext === 'svg' ? checkMarkupIntegrity(cleaned, sniff.ext) : undefined;
     candidates.push({

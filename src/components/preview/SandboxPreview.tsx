@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
   ExternalLink,
+  ImageDown,
+  Loader2,
   Maximize2,
   Minimize2,
   Monitor,
@@ -12,7 +14,8 @@ import {
   Tablet,
   X,
 } from 'lucide-react';
-import { openBlobInNewTab } from '../../core/browser';
+import { downloadFile, openBlobInNewTab } from '../../core/browser';
+import { prepareSvgForRender, rasterizeSvgToPngBlob } from '../../core/svgTools';
 
 type DeviceWidth = 'desktop' | 'tablet' | 'mobile';
 
@@ -26,11 +29,15 @@ interface SandboxPreviewProps {
   filename: string;
   noticeDismissed: boolean;
   onDismissNotice: () => void;
+  onNotify?: (text: string) => void;
 }
 
 function buildSrcDoc(rawCode: string, isSvg: boolean, paused: boolean): string {
   const safeBase = isSvg
-    ? `<!doctype html><html><head><meta charset="utf-8">${CSP_META}<style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:transparent;}svg{max-width:100%;max-height:100%;}</style></head><body>${rawCode}</body></html>`
+    ? (() => {
+        const prepared = prepareSvgForRender(rawCode);
+        return `<!doctype html><html><head><meta charset="utf-8">${CSP_META}<style>html,body{margin:0;padding:8px;width:100%;height:100%;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;}body>svg{display:block;width:100%;height:100%;max-width:100%;max-height:100%;}</style></head><body>${prepared.markup}</body></html>`;
+      })()
     : /<!doctype\s+html|<html[\s>]/i.test(rawCode)
       ? rawCode.replace(/<head[^>]*>/i, (m) => `${m}\n${CSP_META}`)
       : `<!doctype html><html><head><meta charset="utf-8">${CSP_META}<style>html,body{margin:0;font-family:system-ui,sans-serif;}</style></head><body>${rawCode}</body></html>`;
@@ -48,11 +55,14 @@ export function SandboxPreview({
   filename,
   noticeDismissed,
   onDismissNotice,
+  onNotify,
 }: SandboxPreviewProps) {
   const [reloadKey, setReloadKey] = useState(0);
   const [paused, setPaused] = useState(false);
   const [device, setDevice] = useState<DeviceWidth>('desktop');
   const [fullscreen, setFullscreen] = useState(false);
+  const [exportingPng, setExportingPng] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const byteLen = useMemo(() => new TextEncoder().encode(code).byteLength, [code]);
   const tooLarge = byteLen > MAX_SANDBOX_BYTES;
@@ -61,6 +71,26 @@ export function SandboxPreview({
     if (tooLarge) return '';
     return buildSrcDoc(code, isSvg, paused);
   }, [code, isSvg, paused, tooLarge]);
+
+  const handleDownloadPng = async () => {
+    if (exportingPng) return;
+    setExportingPng(true);
+    setExportError(null);
+    try {
+      const { blob, width, height } = await rasterizeSvgToPngBlob(code);
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const stem = filename.includes('.') ? filename.slice(0, filename.lastIndexOf('.')) : filename;
+      const outName = `${stem || 'artwork'}.png`;
+      downloadFile(bytes, outName, 'image/png');
+      onNotify?.(`Exported ${outName} (${width}×${height})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not export PNG.';
+      setExportError(msg);
+      onNotify?.(msg);
+    } finally {
+      setExportingPng(false);
+    }
+  };
 
   const widthStyle =
     device === 'mobile' ? 'max-w-[390px]' : device === 'tablet' ? 'max-w-[768px]' : 'max-w-full';
@@ -119,6 +149,22 @@ export function SandboxPreview({
             {paused ? <Play className="w-3 h-3" aria-hidden="true" /> : <Pause className="w-3 h-3" aria-hidden="true" />}
             {paused ? 'Resume' : 'Pause scripts'}
           </button>
+          {isSvg && (
+            <button
+              type="button"
+              onClick={() => void handleDownloadPng()}
+              disabled={exportingPng}
+              className="tv-btn-secondary inline-flex items-center gap-1 px-2 py-1 disabled:opacity-50"
+              title="Export this SVG as a PNG image"
+            >
+              {exportingPng ? (
+                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <ImageDown className="w-3 h-3" aria-hidden="true" />
+              )}
+              {exportingPng ? 'Exporting…' : 'Download PNG'}
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1" role="group" aria-label="Device width">
@@ -167,13 +213,19 @@ export function SandboxPreview({
         </div>
       </div>
 
+      {exportError && (
+        <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--warning-soft)] text-[11px] text-[var(--warning)]">
+          {exportError}
+        </div>
+      )}
+
       <div className={`flex-1 flex justify-center bg-[var(--surface-2)] p-2 ${fullscreen ? 'min-h-0' : ''}`}>
         <iframe
           key={reloadKey}
           title={`Sandboxed preview of ${filename}`}
-          sandbox="allow-scripts"
+          sandbox={paused ? '' : 'allow-scripts'}
           srcDoc={srcDoc}
-          className={`w-full ${widthStyle} ${fullscreen ? 'h-full' : 'h-[420px]'} rounded-[6px] border border-[var(--border)] bg-white transition-all duration-150`}
+          className={`w-full ${widthStyle} ${fullscreen ? 'h-full' : isSvg ? 'h-[340px] sm:h-[420px]' : 'h-[420px]'} rounded-[6px] border border-[var(--border)] bg-white transition-all duration-150`}
         />
       </div>
     </div>

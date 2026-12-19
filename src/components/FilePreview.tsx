@@ -5,6 +5,7 @@ import { bytesToBase64 } from '../core/bytes';
 import { formatBytes } from '../core/codec';
 import type { IntegrityResult } from '../core/integrity';
 import type { GenerationBrief } from '../core/videoBrief';
+import type { VideoScriptInfo } from '../core/videoScript';
 import type { FileCategory } from '../types/vault';
 import { CopyButton } from './CopyButton';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -14,11 +15,13 @@ import { MarkdownPreview } from './preview/MarkdownPreview';
 import { SandboxPreview } from './preview/SandboxPreview';
 import { SortableTablePreview } from './preview/SortableTablePreview';
 import { StoryboardPreview } from './preview/StoryboardPreview';
+import { VideoScriptPreview } from './preview/VideoScriptPreview';
 
 export type PreviewMode = 'preview' | 'code' | 'split';
 
 type PreviewKind =
   | 'storyboard'
+  | 'video-script'
   | 'sandbox-html'
   | 'sandbox-svg'
   | 'markdown'
@@ -34,8 +37,15 @@ type PreviewKind =
   | 'binary';
 
 /** Central preview registry keyed by MIME type and file extension. */
-export function resolvePreviewKind(mimeType: string, filename: string, category: FileCategory, brief?: GenerationBrief): PreviewKind {
+export function resolvePreviewKind(
+  mimeType: string,
+  filename: string,
+  category: FileCategory,
+  brief?: GenerationBrief,
+  videoScript?: VideoScriptInfo,
+): PreviewKind {
   if (brief) return 'storyboard';
+  if (videoScript) return 'video-script';
   const ext = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : '';
   const mime = (mimeType || '').toLowerCase();
 
@@ -56,6 +66,7 @@ export function resolvePreviewKind(mimeType: string, filename: string, category:
 
 const TEXT_KINDS: Set<PreviewKind> = new Set([
   'storyboard',
+  'video-script',
   'sandbox-html',
   'sandbox-svg',
   'markdown',
@@ -73,6 +84,7 @@ export interface FilePreviewProps {
   category: FileCategory;
   compareOriginalBytes?: Uint8Array;
   brief?: GenerationBrief;
+  videoScript?: VideoScriptInfo;
   integrity?: IntegrityResult;
   aiAvailable?: boolean;
   sandboxNoticeDismissed?: boolean;
@@ -87,13 +99,17 @@ function PreviewBody({
   category,
   compareOriginalBytes,
   brief,
+  videoScript,
   integrity,
   aiAvailable = false,
   sandboxNoticeDismissed = false,
   onDismissSandboxNotice = () => {},
   onNotify,
 }: FilePreviewProps) {
-  const kind = useMemo(() => resolvePreviewKind(mimeType, filename, category, brief), [mimeType, filename, category, brief]);
+  const kind = useMemo(
+    () => resolvePreviewKind(mimeType, filename, category, brief, videoScript),
+    [mimeType, filename, category, brief, videoScript],
+  );
   const isTextLike = TEXT_KINDS.has(kind);
 
   const [mode, setMode] = useState<PreviewMode>('preview');
@@ -142,6 +158,12 @@ function PreviewBody({
             <StoryboardPreview brief={brief} aiAvailable={aiAvailable} onNotify={onNotify} />
           </ErrorBoundary>
         ) : null;
+      case 'video-script':
+        return videoScript ? (
+          <ErrorBoundary>
+            <VideoScriptPreview script={videoScript} onNotify={onNotify} />
+          </ErrorBoundary>
+        ) : null;
       case 'sandbox-html':
         return (
           <ErrorBoundary>
@@ -151,6 +173,7 @@ function PreviewBody({
               filename={filename}
               noticeDismissed={sandboxNoticeDismissed}
               onDismissNotice={onDismissSandboxNotice}
+              onNotify={onNotify}
             />
           </ErrorBoundary>
         );
@@ -163,6 +186,7 @@ function PreviewBody({
               filename={filename}
               noticeDismissed={sandboxNoticeDismissed}
               onDismissNotice={onDismissSandboxNotice}
+              onNotify={onNotify}
             />
           </ErrorBoundary>
         );
