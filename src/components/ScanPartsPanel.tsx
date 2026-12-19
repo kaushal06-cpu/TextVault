@@ -4,10 +4,12 @@ import { reassembleQrParts } from '../core/qrParts';
 
 interface ScanPartsPanelProps {
   onAssembled: (text: string) => void;
+  defaultOpen?: boolean;
+  onClose?: () => void;
 }
 
-export function ScanPartsPanel({ onAssembled }: ScanPartsPanelProps) {
-  const [open, setOpen] = useState(false);
+export function ScanPartsPanel({ onAssembled, defaultOpen = false, onClose }: ScanPartsPanelProps) {
+  const [open, setOpen] = useState(defaultOpen);
   const [partsText, setPartsText] = useState('');
 
   const result = useMemo(() => {
@@ -40,7 +42,10 @@ export function ScanPartsPanel({ onAssembled }: ScanPartsPanelProps) {
         </div>
         <button
           type="button"
-          onClick={() => setOpen(false)}
+          onClick={() => {
+            setOpen(false);
+            onClose?.();
+          }}
           className="text-xs text-[var(--text-subtle)] hover:text-[var(--text)]"
         >
           Hide
