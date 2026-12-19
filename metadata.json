@@ -1,0 +1,6 @@
+{
+  "name": "TextVault",
+  "description": "Convert any file into verifiable, human-readable text archives and restore them byte-identically back to their original format.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
