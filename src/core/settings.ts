@@ -15,7 +15,7 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'system',
+  theme: 'light',
   locale: 'en',
   defaultOutputFormat: 'json',
   chunkSize: 65_536,
@@ -25,13 +25,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sandboxNoticeDismissed: false,
 };
 
-const STORAGE_KEY = 'tv-settings-v2';
+const STORAGE_KEY = 'tv-settings-v3';
+const LEGACY_KEY = 'tv-settings-v2';
 
 export function loadSettings(): AppSettings {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const current = localStorage.getItem(STORAGE_KEY);
+    const raw = current ?? localStorage.getItem(LEGACY_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    // 'system' was the old default, so move those users to light once.
+    if (!current && parsed.theme === 'system') parsed.theme = 'light';
     return {
       theme: parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : DEFAULT_SETTINGS.theme,
       locale: parsed.locale === 'en' || parsed.locale === 'hi' || parsed.locale === 'gu' ? parsed.locale : DEFAULT_SETTINGS.locale,
