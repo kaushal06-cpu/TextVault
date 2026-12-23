@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { CodeExport } from './components/CodeExport.tsx';
 import './index.css';
 
 // Remove any stale dev service worker left over from earlier VitePWA dev sessions
@@ -13,4 +14,9 @@ if (import.meta.env.DEV && typeof navigator !== 'undefined' && 'serviceWorker' i
   }).catch(() => {});
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <>
+    <App />
+    <CodeExport />
+  </>,
+);
