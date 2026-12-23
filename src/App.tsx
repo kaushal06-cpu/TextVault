@@ -51,30 +51,9 @@ import type { HistoryEntry, HistoryMeta, OutputFormat, VaultPackage } from './ty
 
 type TabKey = 'encode' | 'restore' | 'history' | 'diff' | 'verify' | 'formats' | 'settings';
 
-const SESSION_TAB_KEY = 'tv-active-tab-v2';
-const VALID_TABS: Set<string> = new Set([
-  'encode',
-  'restore',
-  'history',
-  'diff',
-  'verify',
-  'formats',
-  'settings',
-]);
-
-function loadInitialTab(): TabKey {
-  try {
-    const saved = localStorage.getItem(SESSION_TAB_KEY);
-    if (saved && VALID_TABS.has(saved)) return saved as TabKey;
-  } catch {
-    // ignore storage errors
-  }
-  return 'encode';
-}
-
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [tab, setTab] = useState<TabKey>(() => loadInitialTab());
+  const [tab, setTab] = useState<TabKey>('encode');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [brandOpen, setBrandOpen] = useState(false);
@@ -131,14 +110,6 @@ export default function App() {
     }
     return undefined;
   }, [settings.theme]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SESSION_TAB_KEY, tab);
-    } catch {
-      // ignore storage errors
-    }
-  }, [tab]);
 
   useEffect(() => {
     listHistoryMeta()
@@ -438,11 +409,6 @@ export default function App() {
 
   const handleClearAllLocalData = useCallback(async () => {
     await clearAllHistory().catch(() => {});
-    try {
-      localStorage.removeItem(SESSION_TAB_KEY);
-    } catch {
-      // ignore
-    }
     setHistoryMeta([]);
     setActivePackage(null);
     setUndoPackage(null);

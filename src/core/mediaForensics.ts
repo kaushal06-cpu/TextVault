@@ -1,3 +1,5 @@
+import { scanRawMdatStream, type RawMdatScan } from './mp4Repair';
+
 export interface MediaAtomInfo {
   type: string;
   offset: number;
@@ -17,6 +19,7 @@ export interface MediaForensics {
   resolution?: { width: number; height: number };
   hasMoov: boolean;
   hasMdat: boolean;
+  unfinalizedMdat?: boolean;
   fastStart: boolean;
   truncated: boolean;
   expectedTotalBytes?: number;
@@ -24,6 +27,7 @@ export interface MediaForensics {
   warnings: string[];
   browserCanPlay?: 'probably' | 'maybe' | '';
   diagnosis?: string;
+  rawStream?: RawMdatScan;
 }
 
 const BRAND_LABELS: Record<string, string> = {
@@ -261,6 +265,7 @@ export function inspectMediaBytes(bytes: Uint8Array, mimeType = ''): MediaForens
   let offset = 0;
   let hasMoov = false;
   let hasMdat = false;
+  let unfinalizedMdat = false;
   let moovOffset = -1;
   let moovEnd = -1;
   let mdatOffset = -1;
@@ -282,6 +287,7 @@ export function inspectMediaBytes(bytes: Uint8Array, mimeType = ''): MediaForens
       }
       size = readU64BE(bytes, offset + 8);
     } else if (size === 0) {
+      if (boxType === 'mdat') unfinalizedMdat = true;
       size = bytes.length - offset;
     }
 
@@ -324,8 +330,29 @@ export function inspectMediaBytes(bytes: Uint8Array, mimeType = ''): MediaForens
     meta = inspectMoovMetadata(bytes, moovOffset, moovEnd);
   }
 
+  let rawStream: RawMdatScan | undefined;
+  if (!hasMoov && hasMdat) {
+    rawStream = scanRawMdatStream(bytes) || undefined;
+    if (rawStream && rawStream.isLengthPrefixed) {
+      const codecName = rawStream.codec === 'hevc' ? 'HEVC (H.265)' : 'H.264 / AVC';
+      warnings.push(
+        `Recovered raw ${codecName} stream inside "mdat": ${rawStream.percentValid}% intact (${rawStream.totalNals.toLocaleString()} NAL units, ${rawStream.estimatedFrames.toLocaleString()} frames, ${rawStream.keyframeCount} keyframes${rawStream.gopEstimate ? `, GOP ${rawStream.gopEstimate}` : ''}).`,
+      );
+      if (!rawStream.hasParameterSets) {
+        warnings.push(
+          `VPS/SPS/PPS decoder headers are not inside "mdat" (they were stored in the missing "moov" atom). Supply a short healthy reference MP4 from the same camera below to rebuild a playable MP4.`,
+        );
+      }
+      if (!meta.videoCodec) meta.videoCodec = rawStream.codec === 'hevc' ? 'hvc1' : 'avc1';
+    }
+  }
+
   if (!hasMoov) {
-    warnings.push('Missing top-level "moov" playback index atom. Without "moov", no browser or media player can decode this MP4.');
+    warnings.push(
+      unfinalizedMdat
+        ? 'The "mdat" box has size = 0 (unfinalized recording) and no "moov" index atom at the end.'
+        : 'Missing top-level "moov" playback index atom. Without "moov", browsers cannot decode the MP4 directly.',
+    );
   } else if (!hasMdat && !truncated) {
     warnings.push('Missing "mdat" media payload atom — container has metadata only, no video frames.');
   }
@@ -351,7 +378,12 @@ export function inspectMediaBytes(bytes: Uint8Array, mimeType = ''): MediaForens
 
   let diagnosis: string | undefined;
   if (!hasMoov) {
-    diagnosis = 'This MP4 is missing its "moov" index atom (typically because the file or .tvault.json archive was truncated before the end, since phone cameras write "moov" at the end of the file). Re-encode or upload the full original .mp4 file.';
+    if (rawStream && rawStream.isLengthPrefixed) {
+      const codecName = rawStream.codec === 'hevc' ? 'HEVC (H.265)' : 'H.264';
+      diagnosis = `This MP4 has no "moov" index atom${unfinalizedMdat ? ' (unfinalized camera recording: mdat size = 0)' : ''}, BUT its video frames are ${rawStream.percentValid}% intact (${rawStream.estimatedFrames.toLocaleString()} ${codecName} frames, ${rawStream.keyframeCount} keyframes). Use the Recovery tools below with a short healthy MP4 from the same camera to rebuild a playable MP4 right in your browser, or export the raw .${rawStream.codec === 'hevc' ? 'h265' : 'h264'} bitstream.`;
+    } else {
+      diagnosis = 'This MP4 is missing its "moov" index atom (typically because the recording or file ended before the camera wrote "moov" at the end). Try repairing it with a healthy reference MP4 from the same camera using untrunc or upload a finalized recording.';
+    }
   } else if (truncated) {
     diagnosis = `This MP4 ends early (got ${bytes.length.toLocaleString()} bytes${expectedTotalBytes ? ` of at least ${expectedTotalBytes.toLocaleString()}` : ''}). Re-upload the full archive file via Upload / ZIP instead of copying through clipboard.`;
   } else if (meta.videoCodec === 'hvc1' || meta.videoCodec === 'hev1') {
@@ -376,6 +408,7 @@ export function inspectMediaBytes(bytes: Uint8Array, mimeType = ''): MediaForens
     resolution: meta.resolution,
     hasMoov,
     hasMdat,
+    unfinalizedMdat,
     fastStart,
     truncated,
     expectedTotalBytes,
@@ -383,5 +416,6 @@ export function inspectMediaBytes(bytes: Uint8Array, mimeType = ''): MediaForens
     warnings,
     browserCanPlay,
     diagnosis,
+    rawStream,
   };
 }

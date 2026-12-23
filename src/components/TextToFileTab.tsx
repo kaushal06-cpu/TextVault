@@ -229,11 +229,11 @@ export function TextToFileTab({
   );
 
   const runDetect = useCallback(
-    (input: string, pass = password) => {
+    (input: string, pass = password, sourceFilename?: string) => {
       const reqId = ++reqIdRef.current;
       setNotice(null);
       setBatchFiles([]);
-      const res = detectImportCandidates(input);
+      const res = detectImportCandidates(input, sourceFilename);
       if (res.status === 'empty') {
         setCandidates([]);
         setSelectedId('');
@@ -417,7 +417,7 @@ export function TextToFileTab({
     try {
       const text = await readUploadAsText(file);
       applyInputText(text, false);
-      runDetect(text);
+      runDetect(text, password, file.name);
     } catch (err) {
       setNotice(
         err instanceof Error
@@ -622,10 +622,22 @@ export function TextToFileTab({
           onChange={(e) => setTextWithHistory(e.target.value)}
           onPaste={(e) => {
             const pasted = e.clipboardData?.getData('text/plain');
-            if (pasted && pasted.length > MAX_TEXTAREA_CHARS) {
-              e.preventDefault();
-              applyInputText(pasted, false);
-              runDetect(pasted);
+            if (!pasted) return;
+            const target = e.currentTarget;
+            const selStart = target.selectionStart ?? 0;
+            const selEnd = target.selectionEnd ?? rawText.length;
+            const nextText =
+              pasted.length > MAX_TEXTAREA_CHARS || (selStart === 0 && selEnd === rawText.length)
+                ? pasted
+                : `${rawText.slice(0, selStart)}${pasted}${rawText.slice(selEnd)}`;
+            e.preventDefault();
+            applyInputText(nextText, nextText.length <= MAX_TEXTAREA_CHARS);
+            runDetect(nextText);
+            if ([32_000, 32_768, 64_000, 65_535, 65_536, 100_000, 128_000, 131_072, 200_000, 250_000, 256_000, 262_144, 500_000, 512_000, 1_000_000].includes(pasted.length)) {
+              onNotify(
+                `Pasted text is exactly ${pasted.length.toLocaleString()} chars (common clipboard/chat cutoff). Use Upload / ZIP for the complete file.`,
+                { tone: 'warning' },
+              );
             }
           }}
           placeholder="Paste anything: a TextVault archive, HTML animation, SVG, AI video-brief JSON, Data URL, Base64, Markdown, CSV, or code…"

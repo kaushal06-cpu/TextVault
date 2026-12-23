@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { bytesToBase64 } from './bytes';
 import { CODE_GENERATORS, runCodeGenerator } from './codeGenerators';
@@ -6,6 +8,7 @@ import { detectImportCandidates } from './importer';
 import { checkBinaryIntegrity } from './integrity';
 import { inspectMediaBytes } from './mediaForensics';
 import { formatExtensionLabel, getExtensionEntry, getFormatTypeLabel } from './mime';
+import { extractAnnexBFromMdat, rebuildMp4WithReference, scanRawMdatStream } from './mp4Repair';
 import { readUploadAsText } from './readUpload';
 import { DEFAULT_SETTINGS } from './settings';
 
@@ -263,5 +266,122 @@ describe('Extension format type labels, light mode default, and binary upload re
     const txtFile = new File(['hello textvault'], 'note.txt', { type: 'text/plain' });
     const txtOut = await readUploadAsText(txtFile);
     expect(txtOut).toBe('hello textvault');
+  });
+});
+
+describe('Real attached fixtures (moov-less HEVC MP4 & Varta HTML)', () => {
+  const fixtureDir = path.resolve(process.cwd(), 'public/assets/aistudio');
+
+  it('recovers HEVC stream stats and extracts Annex-B from real moov-less VID_20250508_235211_278 MP4', () => {
+    const mp4Path = path.join(fixtureDir, 'VID_20250508_235211_278_2ac94d4f.mp4');
+    if (!fs.existsSync(mp4Path)) return;
+    const bytes = new Uint8Array(fs.readFileSync(mp4Path));
+
+    const f = inspectMediaBytes(bytes, 'video/mp4');
+    expect(f.container).toBe('mp4');
+    expect(f.hasMoov).toBe(false);
+    expect(f.hasMdat).toBe(true);
+    expect(f.unfinalizedMdat).toBe(true);
+    expect(f.rawStream).toBeTruthy();
+    expect(f.rawStream?.codec).toBe('hevc');
+    expect(f.rawStream?.percentValid).toBe(100);
+    expect(f.rawStream?.totalNals).toBe(1518);
+    expect(f.rawStream?.estimatedFrames).toBe(759);
+    expect(f.rawStream?.keyframeCount).toBe(7);
+    expect(f.rawStream?.gopEstimate).toBe(120);
+
+    const annexB = extractAnnexBFromMdat(bytes, { codec: 'hevc' });
+    expect(annexB).toBeTruthy();
+    expect(annexB?.extension).toBe('h265');
+    expect(annexB?.nalCount).toBe(1518);
+    expect(Array.from(annexB!.bytes.slice(0, 4))).toEqual([0, 0, 0, 1]);
+
+    // Build a minimal synthetic reference MP4 containing an hvc1/hvcC box and verify fast-start rebuild
+    const hvccPayload = new Array<number>(23).fill(0);
+    hvccPayload[0] = 1; // configurationVersion
+    hvccPayload[22] = 0; // numOfArrays
+    const hvcc = box('hvcC', hvccPayload);
+    const hvc1Payload = new Array<number>(78).fill(0);
+    hvc1Payload[7] = 1; // data_ref_idx
+    hvc1Payload[24] = 0x04; hvc1Payload[25] = 0x38; // width 1080
+    hvc1Payload[26] = 0x07; hvc1Payload[27] = 0x80; // height 1920
+    const hvc1 = box('hvc1', [...hvc1Payload, ...hvcc]);
+    const stsd = box('stsd', [0, 0, 0, 0, ...u32be(1), ...hvc1]);
+    const refMp4 = new Uint8Array(box('moov', box('trak', box('mdia', box('minf', box('stbl', stsd))))));
+
+    const rebuilt = rebuildMp4WithReference(bytes, refMp4, 30);
+    expect('error' in rebuilt).toBe(false);
+    if (!('error' in rebuilt)) {
+      expect(rebuilt.codec).toBe('hevc');
+      expect(rebuilt.frames).toBe(759);
+      expect(rebuilt.keyframes).toBe(7);
+      const check = inspectMediaBytes(rebuilt.bytes, 'video/mp4');
+      expect(check.hasMoov).toBe(true);
+      expect(check.hasMdat).toBe(true);
+      expect(check.fastStart).toBe(true);
+      expect(check.truncated).toBe(false);
+      expect(check.videoCodec).toBe('hvc1');
+    }
+    expect(scanRawMdatStream(bytes)?.bytesScanned).toBe(bytes.length - 44);
+  });
+
+  it('restores complete Varta PNG from full HTML upload and detects 128KB paste truncation', () => {
+    const fullPath = path.join(fixtureDir, 'varta-original-logo-embedded__3__8df3cb24.html');
+    const cutPath = path.join(fixtureDir, 'Paste_December_23__2026_-_2_26PM_439d393d');
+    if (!fs.existsSync(fullPath) || !fs.existsSync(cutPath)) return;
+
+    const fullHtml = fs.readFileSync(fullPath, 'utf8');
+    const cutHtml = fs.readFileSync(cutPath, 'utf8');
+    expect(cutHtml.length).toBe(128_000);
+    expect(fullHtml.startsWith(cutHtml)).toBe(true);
+
+    const fullRes = detectImportCandidates(fullHtml);
+    const pngCand = fullRes.candidates.find((c) => c.extension === 'png');
+    expect(pngCand).toBeTruthy();
+    expect(pngCand?.confidence).toBe('high');
+    expect(pngCand?.sizeBytes).toBe(2_055_983);
+    expect(pngCand?.integrity?.ok).toBe(true);
+    expect(pngCand?.integrity?.truncated).toBe(false);
+
+    const cutRes = detectImportCandidates(cutHtml);
+    const cutPng = cutRes.candidates.find((c) => c.extension === 'png');
+    expect(cutPng?.integrity?.truncated).toBe(true);
+    expect(cutPng?.integrity?.cutoffHint).toContain('128,000');
+  });
+
+  it('prioritizes full HTML app (Tinker Lab) over embedded inline SVG logo', () => {
+    const appPath = path.join(fixtureDir, 'Tinker_Lab__1__c73b318a.html');
+    if (!fs.existsSync(appPath)) return;
+
+    const appHtml = fs.readFileSync(appPath, 'utf8');
+    const expectedBytes = Buffer.byteLength(appHtml, 'utf8');
+
+    // Paste detection (no filename) derives filename from <title>
+    const pastedRes = detectImportCandidates(appHtml);
+    expect(pastedRes.status).toBe('detected');
+    expect(pastedRes.candidates[0]?.extension).toBe('html');
+    expect(pastedRes.candidates[0]?.mimeType).toBe('text/html');
+    expect(pastedRes.candidates[0]?.confidence).toBe('high');
+    expect(pastedRes.candidates[0]?.sizeBytes).toBe(expectedBytes);
+    expect(pastedRes.candidates[0]?.integrity?.ok).toBe(true);
+    expect(pastedRes.candidates[0]?.integrity?.truncated).toBe(false);
+    expect(pastedRes.candidates[0]?.filename).toContain('tinker-lab');
+    expect(pastedRes.candidates[0]?.filename.endsWith('.html')).toBe(true);
+
+    // Upload detection preserves original filename
+    const uploadRes = detectImportCandidates(appHtml, 'Tinker_Lab__1__c73b318a.html');
+    expect(uploadRes.candidates[0]?.extension).toBe('html');
+    expect(uploadRes.candidates[0]?.filename).toBe('Tinker_Lab__1__c73b318a.html');
+    expect(uploadRes.candidates[0]?.sizeBytes).toBe(expectedBytes);
+
+    // Inline SVG logo remains accessible only as a secondary option
+    const svgCand = uploadRes.candidates.find((c) => c.extension === 'svg');
+    expect(svgCand).toBeTruthy();
+    expect(uploadRes.candidates.indexOf(svgCand!)).toBeGreaterThan(0);
+
+    // Pure multi-SVG markup without an HTML document shell still prioritizes SVG
+    const multiSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="8" height="8"/></svg>`;
+    const svgOnlyRes = detectImportCandidates(multiSvg);
+    expect(svgOnlyRes.candidates[0]?.extension).toBe('svg');
   });
 });

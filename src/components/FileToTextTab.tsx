@@ -38,6 +38,7 @@ import { createSampleFile, SAMPLE_SPECS } from '../core/samples';
 import { minifySvg, prettyPrintSvg, wrapImageInSvg } from '../core/svgTools';
 import type { BatchJob, OutputFormat, VaultPackage } from '../types/vault';
 import { FileBadgeIcon } from './FileIcon';
+import { FilePreview } from './FilePreview';
 import { LayerBInspector } from './LayerBInspector';
 import { QrShareModal } from './QrShareModal';
 import { VirtualizedTextViewer } from './VirtualizedTextViewer';
@@ -92,7 +93,7 @@ export function FileToTextTab({
   const [aiWarning, setAiWarning] = useState<string | null>(null);
   const [batchJobs, setBatchJobs] = useState<BatchJob[]>([]);
 
-  const [inspectorView, setInspectorView] = useState<'text' | 'layerB' | 'chunks'>('text');
+  const [inspectorView, setInspectorView] = useState<'preview' | 'text' | 'layerB' | 'chunks'>('preview');
   const [outputMode, setOutputMode] = useState<OutputMode>('package');
   const [codeFormatId, setCodeFormatId] = useState<string>('html-page');
   const [codeGroup, setCodeGroup] = useState<'all' | CodeFormatGroup>('all');
@@ -278,7 +279,7 @@ export function FileToTextTab({
         setSvgStyle('original');
         if (result.aiWarning) setAiWarning(result.aiWarning);
         onPackageCreated(result.pkg, preview, activeFormat, result.originalBytes);
-        setInspectorView('text');
+        setInspectorView('preview');
         window.setTimeout(() => {
           outputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }, 80);
@@ -793,6 +794,7 @@ export function FileToTextTab({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-1 p-1 bg-[var(--surface-2)] border border-[var(--border)] rounded-[6px]">
               {([
+                ['preview', 'Preview'],
                 ['text', 'Text Output'],
                 ['layerB', 'Layer B: Content'],
                 ['chunks', 'Layer A: Chunks'],
@@ -955,6 +957,22 @@ export function FileToTextTab({
                 <p className="text-xs text-[var(--warn)]">{generatedCodeResult.error}</p>
               )}
             </div>
+          )}
+
+          {inspectorView === 'preview' && (
+            lastOriginalBytes ? (
+              <FilePreview
+                bytes={lastOriginalBytes}
+                filename={activePackage.header.filename}
+                mimeType={activePackage.header.mimeType}
+                category={activePackage.header.category}
+                onNotify={(text) => onNotify(text, { tone: 'neutral' })}
+              />
+            ) : (
+              <div className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] p-6 text-center text-xs text-[var(--text-muted)]">
+                Re-upload the file or click <strong>Verify &amp; Restore</strong> to load a live preview of this archived package.
+              </div>
+            )
           )}
 
           {inspectorView === 'text' && <VirtualizedTextViewer text={displayedText} format={viewerFormat} height={420} />}

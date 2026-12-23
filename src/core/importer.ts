@@ -261,6 +261,37 @@ function tryDecodeRawBase64(
   return null;
 }
 
+function isHtmlDocument(text: string): boolean {
+  const head = text.trimStart().slice(0, 8192);
+  if (/^(?:<\?xml[\s\S]*?)?<svg[\s>]/i.test(head)) return false;
+  if (/^<!doctype\s+html\b/i.test(head)) return true;
+  if (/<html[\s>]/i.test(head) && /<\/html>/i.test(text)) return true;
+  if (/<(?:head|body)[\s>]/i.test(head) && /<\/(?:head|body)>/i.test(text)) return true;
+  if (
+    /^<(?:div|header|main|section|nav|article|form|canvas|style|script)\b/i.test(head) &&
+    /<\/(?:div|header|main|section|nav|article|form|canvas|style|script)>/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function deriveHtmlFilename(html: string): string {
+  const match = html.slice(0, 8192).match(/<title[^>]*>([^<]{1,120})<\/title>/i);
+  if (!match) return 'document';
+  const cleanedTitle = match[1]
+    .replace(/&amp;/gi, 'and')
+    .replace(/&[a-z]+;|&#\d+;/gi, ' ')
+    .replace(/[^\w\s-]/g, ' ')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 48)
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  return cleanedTitle || 'document';
+}
+
 function detectTextFormatByContent(text: string): { ext: string; mime: string; category: FileCategory; label: string; confidence: ImportConfidence } | null {
   const t = text.trim();
   if (!t) return null;
@@ -277,6 +308,9 @@ function detectTextFormatByContent(text: string): { ext: string; mime: string; c
   if (/^BEGIN:VCARD/i.test(t)) {
     return { ext: 'vcf', mime: 'text/vcard', category: 'text', label: 'vCard Contact', confidence: 'high' };
   }
+  if (isHtmlDocument(t)) {
+    return { ext: 'html', mime: 'text/html', category: 'text', label: 'HTML Document / App', confidence: 'high' };
+  }
   if (/(?:^<\?xml[\s\S]*?)?<svg[\s>]/i.test(t) && /<\/svg>/i.test(t)) {
     return { ext: 'svg', mime: 'image/svg+xml', category: 'image', label: 'SVG Vector Image', confidence: 'high' };
   }
@@ -286,7 +320,7 @@ function detectTextFormatByContent(text: string): { ext: string; mime: string; c
     (/<(?:style|script|body|head|canvas|div)[\s>]/i.test(t) &&
       (/<\/(?:style|script|body|head|canvas|div)>/i.test(t) || /@keyframes/i.test(t)))
   ) {
-    return { ext: 'html', mime: 'text/html', category: 'text', label: 'HTML Document / Animation', confidence: 'high' };
+    return { ext: 'html', mime: 'text/html', category: 'text', label: 'HTML Document / App', confidence: 'high' };
   }
   if (/^<\?xml[\s>]/i.test(t)) {
     return { ext: 'xml', mime: 'application/xml', category: 'text', label: 'XML Document', confidence: 'high' };
@@ -678,7 +712,7 @@ function extractFencedBlocks(text: string): ImportCandidate[] {
 }
 
 /** Universal text importer: detects TextVault archives, data URLs, Base64, raw formats, AI JSON wrappers, and mixed text. */
-export function detectImportCandidates(rawInput: string): ImportDetectionResult {
+export function detectImportCandidates(rawInput: string, sourceFilename?: string): ImportDetectionResult {
   const cleaned = cleanLenientText(rawInput);
   if (!cleaned) {
     return { status: 'empty', candidates: [], jsonFields: [] };
@@ -1041,6 +1075,7 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
   }
 
   // 6. Direct raw text format detection (SVG, HTML, XML, CSV, SRT, VTT, ICS, VCF, LaTeX, code, MD, TXT)
+  const isFullHtml = isHtmlDocument(cleaned);
   const sniff = detectTextFormatByContent(cleaned);
   const rawSansBom = rawInput.replace(/^\uFEFF/, '');
   const normalizedHtml = sniff?.ext === 'html' ? normalizeInlineDataUrls(rawSansBom) : rawSansBom;
@@ -1073,13 +1108,20 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
     if (markupIntegrity?.truncated) {
       detailParts.push('Incomplete / truncated');
     }
+    const baseName = sourceFilename
+      ? sourceFilename.replace(/\.[^.]+$/, '')
+      : sniff.ext === 'svg'
+        ? 'artwork'
+        : sniff.ext === 'html'
+          ? deriveHtmlFilename(normalizedHtml)
+          : 'document';
     candidates.push({
       id: 'raw-text-sniffed',
       kind: 'text-file',
       label: sniff.label,
       sourceDetail: detailParts.join(' · '),
       confidence: markupIntegrity?.truncated ? 'low' : sniff.confidence,
-      filename: makeFilename(sniff.ext === 'svg' ? 'artwork' : 'document', sniff.ext),
+      filename: makeFilename(baseName, sniff.ext),
       extension: sniff.ext,
       mimeType: sniff.mime,
       category: sniff.category,
@@ -1096,7 +1138,7 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
       label: 'Plain Text (.txt)',
       sourceDetail: 'Exact UTF-8 text preserved',
       confidence: 'low',
-      filename: 'note.txt',
+      filename: sourceFilename ? makeFilename(sourceFilename, 'txt') : 'note.txt',
       extension: 'txt',
       mimeType: 'text/plain',
       category: 'text',
@@ -1106,10 +1148,13 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
   }
 
   candidates.sort((a, b) => {
-    const score = (c: ImportCandidate) =>
-      (c.confidence === 'high' ? 10 : c.confidence === 'medium' ? 5 : 1) +
-      (c.kind === 'code-block' || c.kind === 'data-url' ? 2 : 0) +
-      (c.extension === 'svg' ? 3 : 0);
+    const score = (c: ImportCandidate) => {
+      let s = c.confidence === 'high' ? 10 : c.confidence === 'medium' ? 5 : 1;
+      if (c.kind === 'code-block' || c.kind === 'data-url') s += 2;
+      if (isFullHtml && c.id === 'raw-text-sniffed' && c.extension === 'html') s += 5;
+      if (!isFullHtml && c.extension === 'svg') s += 3;
+      return s;
+    };
     return score(b) - score(a);
   });
 

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, ZoomIn, ZoomOut } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Download, Wrench, ZoomIn, ZoomOut } from 'lucide-react';
 import { createTrackedObjectUrl, downloadFile, revokeTrackedObjectUrl } from '../core/browser';
 import { bytesToBase64 } from '../core/bytes';
 import { formatBytes } from '../core/codec';
 import type { IntegrityResult } from '../core/integrity';
 import { inspectMediaBytes } from '../core/mediaForensics';
+import { extractAnnexBFromMdat, rebuildMp4WithReference } from '../core/mp4Repair';
 import type { GenerationBrief } from '../core/videoBrief';
 import type { VideoScriptInfo } from '../core/videoScript';
 import type { FileCategory } from '../types/vault';
@@ -120,11 +121,16 @@ function PreviewBody({
   const [origUrl, setOrigUrl] = useState('');
   const [zoom, setZoom] = useState(1);
   const [videoError, setVideoError] = useState(false);
+  const refVideoInputRef = useRef<HTMLInputElement>(null);
+  const [repairFps, setRepairFps] = useState<string>('auto');
+  const [repairMessage, setRepairMessage] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [repairing, setRepairing] = useState(false);
 
   useEffect(() => {
     setMode('preview');
     setZoom(1);
     setVideoError(false);
+    setRepairMessage(null);
   }, [filename, kind, bytes]);
 
   useEffect(() => {
@@ -354,7 +360,7 @@ function PreviewBody({
                       : 'N/A'}
                   </dd>
                 </div>
-                {(videoForensics.resolution || videoForensics.durationSeconds) && (
+                {(videoForensics.resolution || videoForensics.durationSeconds || videoForensics.rawStream) && (
                   <div className="p-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] col-span-2 sm:col-span-4 flex flex-wrap gap-x-4 gap-y-1 font-mono-data text-[var(--text-muted)]">
                     {videoForensics.resolution && (
                       <span>Resolution: {videoForensics.resolution.width}×{videoForensics.resolution.height}</span>
@@ -362,12 +368,131 @@ function PreviewBody({
                     {videoForensics.durationSeconds !== undefined && (
                       <span>Duration: {videoForensics.durationSeconds}s</span>
                     )}
+                    {videoForensics.rawStream?.isLengthPrefixed && (
+                      <span>
+                        Raw stream: {videoForensics.rawStream.percentValid}% intact · {videoForensics.rawStream.estimatedFrames.toLocaleString()} frames · {videoForensics.rawStream.keyframeCount} keyframes
+                        {videoForensics.rawStream.gopEstimate ? ` · GOP ${videoForensics.rawStream.gopEstimate}` : ''}
+                      </span>
+                    )}
                     {videoForensics.atoms.length > 0 && (
                       <span>Atoms: {videoForensics.atoms.slice(0, 8).map((a) => `${a.type}${a.truncated ? '!' : ''}`).join(' → ')}</span>
                     )}
                   </div>
                 )}
               </dl>
+            )}
+            {videoForensics && videoForensics.container === 'mp4' && !videoForensics.hasMoov && videoForensics.hasMdat && (
+              <div className="p-3 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text)]">
+                    <Wrench className="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                    Recover missing “moov” index (client-side)
+                  </span>
+                  <span className="font-mono-data text-[10px] text-[var(--text-subtle)]">
+                    {videoForensics.rawStream?.isLengthPrefixed
+                      ? `${videoForensics.rawStream.codec.toUpperCase()} · ${videoForensics.rawStream.totalNals.toLocaleString()} NALs`
+                      : 'mdat present'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  To rebuild a playable MP4 without re-encoding, pick a short healthy MP4 recorded by the <strong>same phone/camera app</strong> (it supplies the missing VPS/SPS/PPS headers). Nothing leaves your browser.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={refVideoInputRef}
+                    type="file"
+                    accept="video/mp4,video/quicktime,.mp4,.mov,.m4v"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const refFile = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!refFile) return;
+                      setRepairing(true);
+                      setRepairMessage(null);
+                      void refFile.arrayBuffer().then((buf) => {
+                        const refBytes = new Uint8Array(buf);
+                        const fpsVal = repairFps === 'auto' ? undefined : Number(repairFps);
+                        const res = rebuildMp4WithReference(bytes, refBytes, fpsVal);
+                        if ('error' in res) {
+                          setRepairMessage({ tone: 'err', text: res.error });
+                        } else {
+                          const stem = filename.replace(/\.[^.]+$/, '');
+                          const outName = `${stem}.repaired.mp4`;
+                          downloadFile(res.bytes, outName, 'video/mp4');
+                          onBytesChange?.(res.bytes);
+                          setRepairMessage({
+                            tone: 'ok',
+                            text: `Rebuilt ${outName} (${formatBytes(res.bytes.length)} · ${res.frames} ${res.codec.toUpperCase()} frames, ${res.keyframes} keyframes, ~${res.durationSeconds}s). Downloaded and loaded into preview.`,
+                          });
+                          onNotify?.(`Rebuilt ${outName}`);
+                        }
+                      }).catch(() => {
+                        setRepairMessage({ tone: 'err', text: 'Could not read the reference video file.' });
+                      }).finally(() => {
+                        setRepairing(false);
+                      });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={repairing}
+                    onClick={() => refVideoInputRef.current?.click()}
+                    className="tv-btn-primary inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium disabled:opacity-50"
+                  >
+                    <Wrench className="w-3 h-3" aria-hidden="true" />
+                    {repairing ? 'Rebuilding…' : 'Rebuild MP4 with reference video'}
+                  </button>
+                  <select
+                    aria-label="Target frame rate for rebuilt MP4"
+                    value={repairFps}
+                    onChange={(e) => setRepairFps(e.target.value)}
+                    className="tv-input px-2 py-1 text-[11px]"
+                  >
+                    <option value="auto">FPS: from reference</option>
+                    <option value="24">24 fps</option>
+                    <option value="30">30 fps</option>
+                    <option value="60">60 fps</option>
+                  </select>
+                  {videoForensics.rawStream?.isLengthPrefixed && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const extRes = extractAnnexBFromMdat(bytes, {
+                          codec: videoForensics.rawStream!.codec === 'h264' ? 'h264' : 'hevc',
+                        });
+                        if (!extRes) {
+                          setRepairMessage({ tone: 'err', text: 'Could not extract raw Annex-B stream from mdat.' });
+                          return;
+                        }
+                        const stem = filename.replace(/\.[^.]+$/, '');
+                        const outName = `${stem}.${extRes.extension}`;
+                        downloadFile(extRes.bytes, outName, 'application/octet-stream');
+                        onNotify?.(`Exported raw ${outName} (${extRes.nalCount.toLocaleString()} NAL units)`);
+                      }}
+                      className="tv-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium"
+                    >
+                      <Download className="w-3 h-3" aria-hidden="true" />
+                      Export raw .{videoForensics.rawStream.codec === 'hevc' ? 'h265' : 'h264'}
+                    </button>
+                  )}
+                </div>
+                {repairMessage && (
+                  <p className={`text-[11px] ${repairMessage.tone === 'ok' ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>
+                    {repairMessage.text}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border)]">
+                  <code className="font-mono-data text-[10px] text-[var(--text-muted)] break-all">
+                    untrunc reference.mp4 &quot;{filename}&quot;
+                  </code>
+                  <CopyButton
+                    value={`untrunc reference.mp4 "${filename}"`}
+                    label="Copy CLI"
+                    variant="subtle"
+                    onCopied={onNotify}
+                  />
+                </div>
+              </div>
             )}
           </div>
         ) : null;
