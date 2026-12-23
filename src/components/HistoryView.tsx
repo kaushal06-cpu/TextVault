@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Archive, FolderOpen, Pencil, Pin, Search, Trash2 } from 'lucide-react';
 import { downloadFile } from '../core/browser';
 import { formatBytes, serializePackage } from '../core/codec';
+import { getFormatTypeLabel } from '../core/mime';
 import { exportEntriesAsZip, historyEntryToZipItem } from '../core/zipBatch';
 import type { FileCategory, HistoryEntry, HistoryMeta } from '../types/vault';
 import { CopyButton } from './CopyButton';
@@ -214,9 +215,17 @@ export function HistoryView({
                           <button type="submit" className="text-[var(--accent-text)] font-medium">Save</button>
                         </form>
                       ) : (
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-[var(--text)]">{entry.filename}</span>
                           {entry.favorite && <Pin className="w-3 h-3 text-[var(--accent-text)]" aria-label="Pinned" />}
+                          <span className="text-[10px] font-mono-data px-1.5 py-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)]">
+                            {(() => {
+                              const dot = entry.filename.lastIndexOf('.');
+                              const ext = dot >= 0 ? entry.filename.slice(dot + 1).toLowerCase() : '';
+                              const fType = getFormatTypeLabel(ext || entry.filename, entry.category);
+                              return ext ? `.${ext} · ${fType}` : fType;
+                            })()}
+                          </span>
                           <span className="text-[10px] font-mono-data text-[var(--text-subtle)] uppercase">{entry.format}</span>
                         </div>
                       )}

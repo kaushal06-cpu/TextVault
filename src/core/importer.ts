@@ -1,5 +1,6 @@
 import { base64ToBytes, bytesToBase64, isSafeHttpUrl } from './bytes';
 import { detectCategory, detectMagicBytes, parsePackageText, sha256Hex } from './codec';
+import { normalizeInlineDataUrls, scanHtmlAssets, type HtmlAssetScanResult } from './htmlAssets';
 import { checkBinaryIntegrity, checkMarkupIntegrity, type IntegrityResult } from './integrity';
 import { getExtensionEntry, languageTagToFileMeta, mimeToExtension } from './mime';
 import { renderMatplotlibScript } from './matplotlibRenderer';
@@ -46,6 +47,8 @@ export interface ImportCandidate {
   videoScript?: VideoScriptInfo;
   /** Binary/markup integrity diagnostics (truncation, missing end markers, cutoff hint). */
   integrity?: IntegrityResult;
+  /** External/relative and embedded Base64 assets detected in HTML/SVG markup. */
+  htmlAssets?: HtmlAssetScanResult;
 }
 
 export interface JsonFieldOption {
@@ -77,12 +80,14 @@ function isDataUrlChar(code: number): boolean {
   );
 }
 
-/** Backtracking-free O(n) scanner for the first embedded data: URL in arbitrary text. */
-function extractFirstDataUrl(text: string): string | null {
+/** Backtracking-free O(n) scanner for embedded data: URLs in arbitrary text, handling whitespace-wrapped Base64 inside quotes. */
+function extractAllDataUrls(text: string, limit = 8): string[] {
+  const results: string[] = [];
+  const seen = new Set<string>();
   let from = 0;
-  while (from < text.length) {
+  while (from < text.length && results.length < limit) {
     const start = text.indexOf('data:', from);
-    if (start < 0) return null;
+    if (start < 0) break;
     const comma = text.indexOf(',', start + 5);
     if (comma < 0 || comma - start > 128) {
       from = start + 5;
@@ -93,16 +98,37 @@ function extractFirstDataUrl(text: string): string | null {
       from = start + 5;
       continue;
     }
+    const isB64 = /;\s*base64/i.test(header);
+    const prevChar = start > 0 ? text[start - 1] : '';
+    const quoteChar = prevChar === '"' || prevChar === "'" ? prevChar : '';
     let end = comma + 1;
-    while (end < text.length && isDataUrlChar(text.charCodeAt(end))) {
-      end += 1;
+    if (isB64 && quoteChar) {
+      // Allow whitespace/line-breaks inside quoted Base64 attribute values (common in email/AI exports)
+      while (end < text.length) {
+        const code = text.charCodeAt(end);
+        if (text[end] === quoteChar) break;
+        if (code === 32 || code === 10 || code === 13 || code === 9 || isDataUrlChar(code)) {
+          end += 1;
+        } else {
+          break;
+        }
+      }
+    } else {
+      while (end < text.length && isDataUrlChar(text.charCodeAt(end))) {
+        end += 1;
+      }
     }
     if (end > comma + 1) {
-      return text.slice(start, end);
+      const candidate = text.slice(start, end);
+      const key = `${candidate.length}:${candidate.slice(0, 48)}:${candidate.slice(-24)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        results.push(candidate);
+      }
     }
-    from = comma + 1;
+    from = Math.max(end, comma + 1);
   }
-  return null;
+  return results;
 }
 
 /** Remove BOM, normalize smart quotes, and unwrap leading/trailing prose or code fences. */
@@ -174,14 +200,15 @@ function decodeDataUrl(url: string): { bytes: Uint8Array; mimeType: string; exte
   if (commaIdx < 0 || !url.startsWith('data:')) return null;
   const header = url.slice(5, commaIdx);
   const dataPart = url.slice(commaIdx + 1);
-  const parts = header.split(';').filter(Boolean);
+  const parts = header.split(';').map((p) => p.trim()).filter(Boolean);
   const mimeType = parts[0] && parts[0].includes('/') ? parts[0].toLowerCase() : 'application/octet-stream';
   const isBase64 = parts.some((p) => p.toLowerCase() === 'base64');
 
   try {
+    const cleanData = isBase64 ? dataPart.replace(/\s+/g, '') : dataPart;
     const bytes = isBase64
-      ? base64ToBytes(dataPart)
-      : new TextEncoder().encode(decodeURIComponent(dataPart));
+      ? base64ToBytes(cleanData)
+      : new TextEncoder().encode(decodeURIComponent(cleanData));
     const extension = mimeToExtension(mimeType);
     return { bytes, mimeType, extension };
   } catch {
@@ -700,6 +727,30 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
     }
   }
 
+  // 1b. Detect truncated TextVault JSON archive (e.g., large video .tvault.json cut off during copy/download)
+  const headSlice = cleaned.slice(0, 2000);
+  if (headSlice.includes('"format"') && headSlice.includes('textvault-package')) {
+    const fnameMatch = headSlice.match(/"filename"\s*:\s*"([^"]+)"/);
+    const sizeMatch = headSlice.match(/"sizeBytes"\s*:\s*(\d+)/);
+    const chunksMatch = headSlice.match(/"chunkCount"\s*:\s*(\d+)/);
+    const targetName = fnameMatch?.[1] || 'archive';
+    const expectedSize = sizeMatch ? Number(sizeMatch[1]) : 0;
+    const expectedChunks = chunksMatch ? Number(chunksMatch[1]) : 0;
+    const detail = [
+      `This looks like a TextVault archive for "${targetName}", but the JSON is incomplete or corrupted.`,
+      expectedSize > 0
+        ? `Expected original size: ${expectedSize.toLocaleString()} bytes${expectedChunks > 0 ? ` across ${expectedChunks} chunk(s)` : ''}; received ${rawInput.length.toLocaleString()} text characters.`
+        : `Received ${rawInput.length.toLocaleString()} text characters.`,
+      'Large video archives are commonly truncated by chat apps, clipboard limits, or interrupted downloads. Upload the full original .tvault.json file using Upload / ZIP.',
+    ].join(' ');
+    return {
+      status: 'no-payload',
+      candidates: [],
+      jsonFields: [],
+      errorMessage: detail,
+    };
+  }
+
   // 2. Direct Data URL (entire input or embedded inside text)
   if (cleaned.startsWith('data:')) {
     const decoded = decodeDataUrl(cleaned);
@@ -833,20 +884,50 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
   const fenced = cleaned.length <= HUGE_INPUT_THRESHOLD ? extractFencedBlocks(cleaned) : [];
   candidates.push(...fenced);
 
-  const embeddedDataUrl = extractFirstDataUrl(cleaned);
-  if (embeddedDataUrl) {
-    const decoded = decodeDataUrl(embeddedDataUrl);
-    if (decoded) {
+  const htmlProbe = /<(?:!doctype\s+html|html|head|body|div|img|style|script)\b/i.test(cleaned.slice(0, 4000));
+  const htmlAssetsForRaw = htmlProbe ? scanHtmlAssets(cleaned) : undefined;
+
+  if (htmlAssetsForRaw && htmlAssetsForRaw.embeddedData.length > 0) {
+    htmlAssetsForRaw.embeddedData.slice(0, 8).forEach((asset, idx) => {
+      if (!asset.bytes || !asset.mimeType) return;
+      const ext = mimeToExtension(asset.mimeType);
+      const integrity = checkBinaryIntegrity(asset.bytes, asset.mimeType, rawInput.length);
+      const baseLabel = asset.label && asset.label !== 'asset' ? asset.label : `Embedded ${ext.toUpperCase()}`;
+      candidates.push({
+        id: `embedded-data-url-${idx}`,
+        kind: 'data-url',
+        label:
+          htmlAssetsForRaw.embeddedData.length > 1
+            ? `${baseLabel} (${ext.toUpperCase()} #${idx + 1})`
+            : `Embedded ${ext.toUpperCase()} (${baseLabel})`,
+        sourceDetail: integrity.truncated
+          ? `Extracted from HTML (${asset.mimeType}) · Incomplete / truncated`
+          : `Extracted from HTML (${asset.mimeType}, ${asset.bytes.length.toLocaleString()} bytes)`,
+        confidence: integrity.truncated ? 'low' : 'high',
+        filename: makeFilename(asset.filename.replace(/\.[^.]+$/, '') || 'embedded-file', ext),
+        extension: ext,
+        mimeType: asset.mimeType,
+        category: detectCategory(`file.${ext}`, asset.mimeType),
+        sizeBytes: asset.bytes.length,
+        bytes: asset.bytes,
+        integrity,
+      });
+    });
+  } else {
+    const embeddedDataUrls = extractAllDataUrls(cleaned, 6);
+    embeddedDataUrls.forEach((embeddedDataUrl, idx) => {
+      const decoded = decodeDataUrl(embeddedDataUrl);
+      if (!decoded) return;
       const integrity = checkBinaryIntegrity(decoded.bytes, decoded.mimeType, rawInput.length);
       candidates.push({
-        id: 'embedded-data-url',
+        id: `embedded-data-url-${idx}`,
         kind: 'data-url',
         label: `Embedded Data URL (${decoded.extension.toUpperCase()})`,
         sourceDetail: integrity.truncated
           ? `Extracted from mixed text (${decoded.mimeType}) · Incomplete / truncated`
           : `Extracted from mixed text (${decoded.mimeType})`,
         confidence: integrity.truncated ? 'low' : 'high',
-        filename: makeFilename('embedded-file', decoded.extension),
+        filename: makeFilename(embeddedDataUrls.length > 1 ? `embedded-file-${idx + 1}` : 'embedded-file', decoded.extension),
         extension: decoded.extension,
         mimeType: decoded.mimeType,
         category: detectCategory(`file.${decoded.extension}`, decoded.mimeType),
@@ -854,7 +935,7 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
         bytes: decoded.bytes,
         integrity,
       });
-    }
+    });
   }
 
   // Embedded <svg>...</svg> block(s) inside text/prose without fences
@@ -961,7 +1042,9 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
 
   // 6. Direct raw text format detection (SVG, HTML, XML, CSV, SRT, VTT, ICS, VCF, LaTeX, code, MD, TXT)
   const sniff = detectTextFormatByContent(cleaned);
-  const fullTextBytes = new TextEncoder().encode(rawInput.replace(/^\uFEFF/, ''));
+  const rawSansBom = rawInput.replace(/^\uFEFF/, '');
+  const normalizedHtml = sniff?.ext === 'html' ? normalizeInlineDataUrls(rawSansBom) : rawSansBom;
+  const fullTextBytes = new TextEncoder().encode(normalizedHtml);
   const skipConcatenatedSvg = sniff?.ext === 'svg' && extractedSvgCount > 0;
   if (
     sniff &&
@@ -970,13 +1053,31 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
   ) {
     const markupIntegrity =
       sniff.ext === 'html' || sniff.ext === 'svg' ? checkMarkupIntegrity(cleaned, sniff.ext) : undefined;
+    const assetsForCandidate =
+      sniff.ext === 'html' || sniff.ext === 'svg'
+        ? htmlAssetsForRaw ?? scanHtmlAssets(normalizedHtml)
+        : undefined;
+    const missingCount = assetsForCandidate?.missingRelative.length ?? 0;
+    const embeddedCount = assetsForCandidate?.embeddedData.length ?? 0;
+    const detailParts: string[] = [
+      `Detected directly from content (${fullTextBytes.length.toLocaleString()} bytes)`,
+    ];
+    if (missingCount > 0) {
+      detailParts.push(
+        `${missingCount} missing local asset${missingCount === 1 ? '' : 's'} (e.g. ${assetsForCandidate!.missingRelative[0].rawUrl}) — attach below to embed`,
+      );
+    }
+    if (embeddedCount > 0) {
+      detailParts.push(`${embeddedCount} embedded Base64 asset${embeddedCount === 1 ? '' : 's'} detected`);
+    }
+    if (markupIntegrity?.truncated) {
+      detailParts.push('Incomplete / truncated');
+    }
     candidates.push({
       id: 'raw-text-sniffed',
       kind: 'text-file',
       label: sniff.label,
-      sourceDetail: markupIntegrity?.truncated
-        ? `Detected from content (${fullTextBytes.length.toLocaleString()} bytes) · Incomplete / truncated`
-        : `Detected directly from content (${fullTextBytes.length.toLocaleString()} bytes)`,
+      sourceDetail: detailParts.join(' · '),
       confidence: markupIntegrity?.truncated ? 'low' : sniff.confidence,
       filename: makeFilename(sniff.ext === 'svg' ? 'artwork' : 'document', sniff.ext),
       extension: sniff.ext,
@@ -985,6 +1086,7 @@ export function detectImportCandidates(rawInput: string): ImportDetectionResult 
       sizeBytes: fullTextBytes.length,
       bytes: fullTextBytes,
       integrity: markupIntegrity,
+      htmlAssets: assetsForCandidate,
     });
   } else if (candidates.length === 0) {
     // Plain text fallback — never fail!

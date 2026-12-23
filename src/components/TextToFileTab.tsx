@@ -22,7 +22,14 @@ import {
   type ImportCandidate,
   type JsonFieldOption,
 } from '../core/importer';
-import { EXTENSION_CATALOG, getExtensionEntry } from '../core/mime';
+import { checkBinaryIntegrity, type IntegrityResult } from '../core/integrity';
+import {
+  EXTENSION_CATALOG,
+  formatExtensionLabel,
+  getExtensionEntry,
+  getFormatTypeLabel,
+} from '../core/mime';
+import { readUploadAsText } from '../core/readUpload';
 import { rebuildFromLayerB, type RebuildTarget } from '../core/rebuild';
 import { exportFilesAsZip, importTextFilesFromZip } from '../core/zipBatch';
 import type { OutputFormat, VaultPackage, VerificationReport } from '../types/vault';
@@ -92,6 +99,8 @@ export function TextToFileTab({
   const [fetchingUrl, setFetchingUrl] = useState(false);
   const [rebuildTarget, setRebuildTarget] = useState<RebuildTarget>('pdf');
   const [batchFiles, setBatchFiles] = useState<Array<{ filename: string; bytes: Uint8Array; sha: string }>>([]);
+  const [dragActive, setDragActive] = useState(false);
+  const [restoredIntegrity, setRestoredIntegrity] = useState<IntegrityResult | undefined>(undefined);
 
   const activeCandidate = candidates.find((c) => c.id === selectedId) || candidates[0] || null;
 
@@ -176,6 +185,7 @@ export function TextToFileTab({
       setReport(null);
       setRestoredBytes(null);
       setRestoredSha('');
+      setRestoredIntegrity(undefined);
       setByteEqual(null);
       setFetchError(null);
       if (!cand) return;
@@ -188,6 +198,8 @@ export function TextToFileTab({
           setReport(res.report);
           if (res.bytes) {
             setRestoredBytes(res.bytes);
+            const integrityCheck = checkBinaryIntegrity(res.bytes, cand.mimeType);
+            setRestoredIntegrity(integrityCheck.truncated ? integrityCheck : undefined);
             const sha = res.report.actualSha256 || (await sha256Hex(res.bytes));
             if (reqId !== reqIdRef.current) return;
             setRestoredSha(sha);
@@ -208,6 +220,7 @@ export function TextToFileTab({
 
       if (cand.bytes) {
         setRestoredBytes(cand.bytes);
+        setRestoredIntegrity(cand.integrity);
         const sha = await sha256Hex(cand.bytes);
         if (reqId === reqIdRef.current) setRestoredSha(sha);
       }
@@ -401,9 +414,19 @@ export function TextToFileTab({
         return;
       }
     }
-    const text = await file.text();
-    applyInputText(text, false);
-    runDetect(text);
+    try {
+      const text = await readUploadAsText(file);
+      applyInputText(text, false);
+      runDetect(text);
+    } catch (err) {
+      setNotice(
+        err instanceof Error
+          ? `Could not read ${file.name}: ${err.message}`
+          : `Could not read ${file.name}.`,
+      );
+    } finally {
+      if (fileRef.current) fileRef.current.value = '';
+    }
   };
 
   const handleDownload = () => {
@@ -443,7 +466,22 @@ export function TextToFileTab({
     : 'restored.bin';
 
   const leftPane = (
-    <div className="tv-surface p-3.5 space-y-3 h-full flex flex-col">
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragActive(true);
+      }}
+      onDragLeave={() => setDragActive(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragActive(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f) void handleUpload(f);
+      }}
+      className={`tv-surface p-3.5 space-y-3 h-full flex flex-col transition-colors ${
+        dragActive ? 'border-[var(--accent)] bg-[var(--accent-soft)]/40' : ''
+      }`}
+    >
       {draftBanner && (
         <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[6px] border border-[var(--border)] bg-[var(--accent-soft)] text-xs text-[var(--accent-text)]">
           <span>Unsaved draft recovered from last session.</span>
@@ -686,6 +724,9 @@ export function TextToFileTab({
               </div>
               <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                 <span className="text-sm font-semibold text-[var(--text)]">{activeCandidate.label}</span>
+                <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--accent-soft)] text-[10px] font-mono-data font-medium text-[var(--accent-text)]">
+                  .{resolvedExt} · {getFormatTypeLabel(resolvedExt, resolvedEntry?.category || activeCandidate.category)}
+                </span>
                 <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface-2)] text-[10px] font-mono-data text-[var(--text-muted)]">
                   {activeCandidate.confidence} confidence
                 </span>
@@ -712,12 +753,12 @@ export function TextToFileTab({
               >
                 {EXTENSION_CATALOG.map((opt) => (
                   <option key={opt.ext} value={opt.ext}>
-                    .{opt.ext}
+                    {formatExtensionLabel(opt)}
                   </option>
                 ))}
               </select>
               {restoredBytes && (
-                <button type="button" onClick={handleDownload} className="tv-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium">
+                <button type="button" onClick={handleDownload} className="tv-btn-primary inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium whitespace-nowrap">
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   .{resolvedExt}
                 </button>
@@ -794,20 +835,20 @@ export function TextToFileTab({
             </div>
           )}
 
-          {activeCandidate.integrity && activeCandidate.integrity.truncated && (
+          {(restoredIntegrity || activeCandidate.integrity)?.truncated && (
             <div
               role="alert"
               className="p-3 rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] text-xs text-[var(--warn)] space-y-1.5"
             >
               <div className="font-semibold flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                Incomplete or truncated {activeCandidate.integrity.formatLabel || 'payload'} detected
+                Incomplete or truncated {(restoredIntegrity || activeCandidate.integrity)?.formatLabel || 'payload'} detected
               </div>
-              {activeCandidate.integrity.warnings.map((w, i) => (
+              {((restoredIntegrity || activeCandidate.integrity)?.warnings || []).map((w, i) => (
                 <p key={i} className="text-[var(--text)] leading-relaxed">{w}</p>
               ))}
-              {activeCandidate.integrity.cutoffHint && (
-                <p className="text-[var(--text-muted)] leading-relaxed">{activeCandidate.integrity.cutoffHint}</p>
+              {(restoredIntegrity || activeCandidate.integrity)?.cutoffHint && (
+                <p className="text-[var(--text-muted)] leading-relaxed">{(restoredIntegrity || activeCandidate.integrity)?.cutoffHint}</p>
               )}
               <p className="text-[var(--text-muted)] leading-relaxed">
                 Missing bytes cannot be reconstructed from truncated text. Next step: upload the original file or a complete <span className="font-mono-data">.tvault.json</span> archive file via <strong>Upload / ZIP</strong>.
@@ -891,11 +932,21 @@ export function TextToFileTab({
           compareOriginalBytes={initialOriginalBytes}
           brief={activeCandidate.brief}
           videoScript={activeCandidate.videoScript}
-          integrity={activeCandidate.integrity}
+          integrity={restoredIntegrity || activeCandidate.integrity}
           aiAvailable={aiAvailable}
           sandboxNoticeDismissed={sandboxNoticeDismissed}
           onDismissSandboxNotice={onDismissSandboxNotice}
           onNotify={onNotify}
+          onBytesChange={async (nextBytes) => {
+            setRestoredBytes(nextBytes);
+            setRestoredSha(await sha256Hex(nextBytes));
+            setByteEqual(null);
+            setRestoredIntegrity(undefined);
+            if (activeCandidate.kind === 'text-file') {
+              const updatedText = new TextDecoder().decode(nextBytes);
+              applyInputText(updatedText, false);
+            }
+          }}
         />
       )}
 

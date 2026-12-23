@@ -1,5 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Download,
   ExternalLink,
   ImageDown,
   Loader2,
@@ -12,14 +14,21 @@ import {
   ShieldAlert,
   Smartphone,
   Tablet,
+  Upload,
   X,
 } from 'lucide-react';
 import { downloadFile, openBlobInNewTab } from '../../core/browser';
+import { formatBytes } from '../../core/codec';
+import {
+  embedAssetIntoHtml,
+  normalizeInlineDataUrls,
+  scanHtmlAssets,
+} from '../../core/htmlAssets';
 import { prepareSvgForRender, rasterizeSvgToPngBlob } from '../../core/svgTools';
 
 type DeviceWidth = 'desktop' | 'tablet' | 'mobile';
 
-const MAX_SANDBOX_BYTES = 2 * 1024 * 1024; // 2 MB cap
+const MAX_SANDBOX_BYTES = 10 * 1024 * 1024; // 10 MB cap so full HTML pages with Base64 logos render cleanly
 const CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none';">`;
 
@@ -30,6 +39,17 @@ interface SandboxPreviewProps {
   noticeDismissed: boolean;
   onDismissNotice: () => void;
   onNotify?: (text: string) => void;
+  onCodeChange?: (nextCode: string) => void;
+}
+
+function injectCspIntoHtml(rawCode: string): string {
+  if (/<head[^>]*>/i.test(rawCode)) {
+    return rawCode.replace(/<head[^>]*>/i, (m) => `${m}\n${CSP_META}`);
+  }
+  if (/<html[^>]*>/i.test(rawCode)) {
+    return rawCode.replace(/<html[^>]*>/i, (m) => `${m}\n<head><meta charset="utf-8">${CSP_META}</head>`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${CSP_META}<style>html,body{margin:0;padding:12px;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box;}</style></head><body>${rawCode}</body></html>`;
 }
 
 function buildSrcDoc(rawCode: string, isSvg: boolean, paused: boolean): string {
@@ -38,12 +58,9 @@ function buildSrcDoc(rawCode: string, isSvg: boolean, paused: boolean): string {
         const prepared = prepareSvgForRender(rawCode);
         return `<!doctype html><html><head><meta charset="utf-8">${CSP_META}<style>html,body{margin:0;padding:8px;width:100%;height:100%;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;}body>svg{display:block;width:100%;height:100%;max-width:100%;max-height:100%;}</style></head><body>${prepared.markup}</body></html>`;
       })()
-    : /<!doctype\s+html|<html[\s>]/i.test(rawCode)
-      ? rawCode.replace(/<head[^>]*>/i, (m) => `${m}\n${CSP_META}`)
-      : `<!doctype html><html><head><meta charset="utf-8">${CSP_META}<style>html,body{margin:0;font-family:system-ui,sans-serif;}</style></head><body>${rawCode}</body></html>`;
+    : injectCspIntoHtml(normalizeInlineDataUrls(rawCode));
 
   if (!paused) return safeBase;
-  // Strip inline scripts & pause CSS animations when user clicks "Pause scripts"
   const noScripts = safeBase.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
   const pauseStyle = `<style>*,*::before,*::after{animation-play-state:paused !important;transition:none !important;}</style>`;
   return noScripts.replace(/<\/head>/i, `${pauseStyle}</head>`);
@@ -56,6 +73,7 @@ export function SandboxPreview({
   noticeDismissed,
   onDismissNotice,
   onNotify,
+  onCodeChange,
 }: SandboxPreviewProps) {
   const [reloadKey, setReloadKey] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -63,14 +81,35 @@ export function SandboxPreview({
   const [fullscreen, setFullscreen] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const attachInputRef = useRef<HTMLInputElement>(null);
+  const [pendingAttachUrl, setPendingAttachUrl] = useState<string | null>(null);
 
   const byteLen = useMemo(() => new TextEncoder().encode(code).byteLength, [code]);
   const tooLarge = byteLen > MAX_SANDBOX_BYTES;
+
+  const assetScan = useMemo(() => scanHtmlAssets(code), [code]);
 
   const srcDoc = useMemo(() => {
     if (tooLarge) return '';
     return buildSrcDoc(code, isSvg, paused);
   }, [code, isSvg, paused, tooLarge]);
+
+  const handleAttachFile = async (file: File) => {
+    if (!pendingAttachUrl || !onCodeChange) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const mime = file.type || (file.name.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'application/octet-stream');
+      const updated = embedAssetIntoHtml(code, pendingAttachUrl, bytes, mime);
+      onCodeChange(updated);
+      setReloadKey((k) => k + 1);
+      onNotify?.(`Embedded ${file.name} inline as Base64`);
+    } catch {
+      onNotify?.('Could not read the selected image file.');
+    } finally {
+      setPendingAttachUrl(null);
+      if (attachInputRef.current) attachInputRef.current.value = '';
+    }
+  };
 
   const handleDownloadPng = async () => {
     if (exportingPng) return;
@@ -102,13 +141,24 @@ export function SandboxPreview({
   if (tooLarge) {
     return (
       <div className="p-4 rounded-[8px] border border-[var(--border)] bg-[var(--warning-soft)] text-xs text-[var(--warning)]">
-        Sandbox preview skipped: file is {(byteLen / (1024 * 1024)).toFixed(2)} MB (limit 2.00 MB). Next step: download the file or open it locally.
+        Sandbox preview skipped: file is {(byteLen / (1024 * 1024)).toFixed(2)} MB (limit 10.00 MB). Next step: download the file or open it locally.
       </div>
     );
   }
 
   return (
     <div className={containerCls}>
+      <input
+        ref={attachInputRef}
+        type="file"
+        accept="image/*,audio/*,video/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleAttachFile(f);
+        }}
+      />
+
       {!noticeDismissed && (
         <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border)] bg-[var(--warning-soft)] text-[11px] text-[var(--warning)]">
           <span className="inline-flex items-center gap-1.5">
@@ -123,6 +173,84 @@ export function SandboxPreview({
           >
             <X className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
+        </div>
+      )}
+
+      {assetScan.missingRelative.length > 0 && (
+        <div className="px-3 py-2.5 border-b border-[var(--warn-border)] bg-[var(--warn-bg)] text-xs space-y-2">
+          <div className="flex items-start gap-2 text-[var(--warn)]">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">
+                {assetScan.missingRelative.length} missing local asset{assetScan.missingRelative.length === 1 ? '' : 's'} referenced by this {isSvg ? 'SVG' : 'HTML'}
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                This snippet only points to a file path — it does not contain the image bytes. Attach the original file to embed it inline as Base64 so the logo/media appears immediately.
+              </p>
+            </div>
+          </div>
+          <ul className="space-y-1.5 pl-6">
+            {assetScan.missingRelative.map((ref) => (
+              <li key={ref.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="min-w-0">
+                  <code className="font-mono-data text-[var(--text)] break-all">{ref.rawUrl}</code>
+                  {ref.label && ref.label !== ref.filename && (
+                    <span className="ml-1.5 text-[var(--text-muted)]">({ref.label})</span>
+                  )}
+                </div>
+                {onCodeChange && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingAttachUrl(ref.rawUrl);
+                      attachInputRef.current?.click();
+                    }}
+                    className="tv-btn-secondary px-2 py-1 text-[11px] shrink-0"
+                  >
+                    <Upload className="w-3 h-3" aria-hidden="true" />
+                    Attach &amp; embed
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {assetScan.remoteHttp.length > 0 && (
+        <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface-2)] text-[11px] text-[var(--text-muted)]">
+          External URL{assetScan.remoteHttp.length === 1 ? '' : 's'} blocked inside the offline sandbox:{' '}
+          <span className="font-mono-data">{assetScan.remoteHttp.map((r) => r.rawUrl).join(', ')}</span>
+        </div>
+      )}
+
+      {assetScan.embeddedData.length > 0 && (
+        <div className="px-3 py-2 border-b border-[var(--border)] bg-[var(--accent-soft)]/50 text-[11px] flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[var(--text)] font-medium">
+            {assetScan.embeddedData.length} embedded Base64 asset{assetScan.embeddedData.length === 1 ? '' : 's'} found in this markup:
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {assetScan.embeddedData.slice(0, 6).map((asset) =>
+              asset.bytes && !asset.corrupt ? (
+                <button
+                  key={asset.id}
+                  type="button"
+                  onClick={() => {
+                    downloadFile(asset.bytes!, asset.filename, asset.mimeType || 'application/octet-stream');
+                    onNotify?.(`Downloaded ${asset.filename}`);
+                  }}
+                  className="tv-btn-secondary px-2 py-0.5 text-[11px]"
+                >
+                  <Download className="w-3 h-3" aria-hidden="true" />
+                  {asset.filename} ({formatBytes(asset.bytes.length)})
+                </button>
+              ) : (
+                <span key={asset.id} className="text-[var(--warn)] font-mono-data">
+                  {asset.filename} (corrupt/truncated)
+                </span>
+              ),
+            )}
+          </div>
         </div>
       )}
 

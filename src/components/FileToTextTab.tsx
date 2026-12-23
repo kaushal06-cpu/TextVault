@@ -23,8 +23,16 @@ import {
   formatBytes,
   serializePackage,
 } from '../core/codec';
+import {
+  CODE_GENERATORS,
+  CODE_GROUP_LABELS,
+  getCodeGenerator,
+  runCodeGenerator,
+  type CodeFormatGroup,
+} from '../core/codeGenerators';
 import { buildDataUrl } from '../core/importer';
-import { isTextBasedFile } from '../core/mime';
+import { inspectMediaBytes } from '../core/mediaForensics';
+import { getFormatTypeLabel, isTextBasedFile } from '../core/mime';
 import { convertFileToPackage } from '../core/pipeline';
 import { createSampleFile, SAMPLE_SPECS } from '../core/samples';
 import { minifySvg, prettyPrintSvg, wrapImageInSvg } from '../core/svgTools';
@@ -34,7 +42,7 @@ import { LayerBInspector } from './LayerBInspector';
 import { QrShareModal } from './QrShareModal';
 import { VirtualizedTextViewer } from './VirtualizedTextViewer';
 
-export type OutputMode = 'package' | 'native-text' | 'data-url' | 'raw-base64' | 'svg-wrapper';
+export type OutputMode = 'package' | 'code' | 'native-text' | 'data-url' | 'raw-base64' | 'svg-wrapper';
 
 interface FileToTextTabProps {
   onPackageCreated: (pkg: VaultPackage, serializedPreview: string, format: OutputFormat, originalBytes?: Uint8Array) => void;
@@ -86,6 +94,8 @@ export function FileToTextTab({
 
   const [inspectorView, setInspectorView] = useState<'text' | 'layerB' | 'chunks'>('text');
   const [outputMode, setOutputMode] = useState<OutputMode>('package');
+  const [codeFormatId, setCodeFormatId] = useState<string>('html-page');
+  const [codeGroup, setCodeGroup] = useState<'all' | CodeFormatGroup>('all');
   const [svgStyle, setSvgStyle] = useState<'original' | 'pretty' | 'minified'>('original');
   const [copied, setCopied] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
@@ -101,9 +111,25 @@ export function FileToTextTab({
     activePackage && isTextBasedFile(activePackage.header.filename, activePackage.header.mimeType),
   );
 
+  const generatedCodeResult = useMemo(() => {
+    if (outputMode !== 'code' || !activePackage || !lastOriginalBytes) return null;
+    return runCodeGenerator(codeFormatId, {
+      name: activePackage.header.filename,
+      mime: activePackage.header.mimeType,
+      bytes: lastOriginalBytes,
+    });
+  }, [outputMode, activePackage, lastOriginalBytes, codeFormatId]);
+
+  const videoSourceWarning = useMemo(() => {
+    if (!activePackage || !lastOriginalBytes || activePackage.header.category !== 'video') return null;
+    const forensics = inspectMediaBytes(lastOriginalBytes, activePackage.header.mimeType);
+    return forensics.diagnosis || null;
+  }, [activePackage, lastOriginalBytes]);
+
   const displayedText = useMemo(() => {
     if (!activePackage) return '';
     if (outputMode === 'package') return serializePackage(activePackage, activeFormat);
+    if (outputMode === 'code') return generatedCodeResult?.code || '';
     if (outputMode === 'native-text' && lastOriginalBytes) {
       const raw = new TextDecoder('utf-8', { fatal: false }).decode(lastOriginalBytes);
       if (isSvgFile && svgStyle === 'pretty') return prettyPrintSvg(raw);
@@ -127,10 +153,17 @@ export function FileToTextTab({
       );
     }
     return serializePackage(activePackage, activeFormat);
-  }, [activePackage, activeFormat, outputMode, lastOriginalBytes, isSvgFile, svgStyle]);
+  }, [activePackage, activeFormat, outputMode, generatedCodeResult, lastOriginalBytes, isSvgFile, svgStyle]);
 
   const viewerFormat: OutputFormat = useMemo(() => {
     if (outputMode === 'package') return activeFormat;
+    if (outputMode === 'code') {
+      const spec = getCodeGenerator(codeFormatId);
+      if (spec?.ext === 'json') return 'json';
+      if (spec?.ext === 'yaml') return 'yaml';
+      if (spec?.ext === 'md') return 'markdown';
+      return 'txt';
+    }
     if (outputMode === 'svg-wrapper') return 'markdown';
     if (outputMode === 'native-text' && activePackage) {
       const ext = activePackage.header.extension.toLowerCase();
@@ -139,7 +172,7 @@ export function FileToTextTab({
       if (ext === 'md') return 'markdown';
     }
     return 'txt';
-  }, [outputMode, activeFormat, activePackage]);
+  }, [outputMode, activeFormat, activePackage, codeFormatId]);
 
   const estimate = useMemo(() => {
     if (stagedFiles.length === 0) return null;
@@ -369,6 +402,12 @@ export function FileToTextTab({
       downloadBlob(displayedText, `${activePackage.header.filename}.base64.txt`, 'text/plain;charset=utf-8');
       return;
     }
+    if (outputMode === 'code') {
+      const spec = getCodeGenerator(codeFormatId);
+      const ext = spec?.ext || 'txt';
+      downloadBlob(displayedText, `${activePackage.header.filename}.${ext}`, spec?.mime || 'text/plain;charset=utf-8');
+      return;
+    }
     const extMap: Record<OutputFormat, string> = {
       json: 'tvault.json',
       yaml: 'tvault.yaml',
@@ -475,6 +514,14 @@ export function FileToTextTab({
                 {stagedFiles.length === 1 ? stagedFiles[0].name : `${stagedFiles.length} files staged`}
               </h2>
               <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs text-[var(--text-subtle)] font-mono-data">
+                {stagedFiles.length === 1 && (
+                  <>
+                    <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)]">
+                      .{stagedFiles[0].name.includes('.') ? stagedFiles[0].name.split('.').pop()!.toLowerCase() : 'bin'} · {getFormatTypeLabel(stagedFiles[0].name, detectCategory(stagedFiles[0].name, stagedFiles[0].type))}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
                 <span>{formatBytes(stagedFiles.reduce((sum, f) => sum + f.size, 0))}</span>
                 {estimate && (
                   <>
@@ -680,6 +727,9 @@ export function FileToTextTab({
                   <h3 className="font-display text-xl font-semibold text-[var(--text)] truncate">
                     {activePackage.header.filename}
                   </h3>
+                  <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--border)] bg-[var(--accent-soft)] text-[10px] font-mono-data font-medium text-[var(--accent-text)]">
+                    .{activePackage.header.extension || 'bin'} · {getFormatTypeLabel(activePackage.header.extension || activePackage.header.filename, activePackage.header.category)}
+                  </span>
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--success)]">
                     <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
                     SHA-256 Sealed
@@ -728,6 +778,12 @@ export function FileToTextTab({
             </div>
           </div>
 
+          {videoSourceWarning && (
+            <div className="rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3.5 py-2.5 text-xs text-[var(--warn)]">
+              <strong>Video playback note:</strong> {videoSourceWarning}
+            </div>
+          )}
+
           {isHugeOutput && (
             <div className="rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3.5 py-2.5 text-xs text-[var(--warn)]">
               Large output ({formatBytes(displayedText.length)}). Use <strong>Verify &amp; Restore</strong> directly or <strong>Download</strong> the archive file and open it via <strong>Upload / ZIP</strong> in Restore — copying multi-MB text through a mobile clipboard can crash the browser or cut off the file.
@@ -766,6 +822,15 @@ export function FileToTextTab({
                   >
                     Package
                   </button>
+                  {lastOriginalBytes && (
+                    <button
+                      type="button"
+                      onClick={() => setOutputMode('code')}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-[4px] whitespace-nowrap ${outputMode === 'code' ? 'bg-[var(--surface)] text-[var(--accent-text)] border border-[var(--border)]' : 'text-[var(--text-muted)]'}`}
+                    >
+                      Code ({CODE_GENERATORS.length} formats)
+                    </button>
+                  )}
                   {isTextFile && lastOriginalBytes && (
                     <button
                       type="button"
@@ -838,6 +903,59 @@ export function FileToTextTab({
               </div>
             )}
           </div>
+
+          {inspectorView === 'text' && outputMode === 'code' && (
+            <div className="tv-surface-subtle p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(['all', 'web', 'language', 'data', 'shell', 'raw'] as const).map((grp) => (
+                    <button
+                      key={grp}
+                      type="button"
+                      onClick={() => {
+                        setCodeGroup(grp);
+                        if (grp !== 'all' && getCodeGenerator(codeFormatId)?.group !== grp) {
+                          const first = CODE_GENERATORS.find((g) => g.group === grp);
+                          if (first) setCodeFormatId(first.id);
+                        }
+                      }}
+                      className={`px-2 py-1 rounded-[5px] border text-[11px] font-medium transition-colors ${
+                        codeGroup === grp
+                          ? 'border-[var(--accent)] bg-[var(--surface)] text-[var(--accent-text)]'
+                          : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {grp === 'all' ? 'All' : CODE_GROUP_LABELS[grp]}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  aria-label="Select code export format"
+                  value={codeFormatId}
+                  onChange={(e) => setCodeFormatId(e.target.value)}
+                  className="rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--text)]"
+                >
+                  {CODE_GENERATORS.filter((g) => codeGroup === 'all' || g.group === codeGroup).map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.label} (.{g.ext} · {getFormatTypeLabel(g.ext)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {generatedCodeResult?.spec && (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  <strong className="text-[var(--text)]">{generatedCodeResult.spec.label}:</strong>{' '}
+                  {generatedCodeResult.spec.description}{' '}
+                  <span className="font-mono-data text-[var(--text-subtle)]">
+                    (.{generatedCodeResult.spec.ext} · {getFormatTypeLabel(generatedCodeResult.spec.ext)})
+                  </span>
+                </p>
+              )}
+              {generatedCodeResult?.error && (
+                <p className="text-xs text-[var(--warn)]">{generatedCodeResult.error}</p>
+              )}
+            </div>
+          )}
 
           {inspectorView === 'text' && <VirtualizedTextViewer text={displayedText} format={viewerFormat} height={420} />}
           {inspectorView === 'layerB' && <LayerBInspector layerB={activePackage.layerB} />}

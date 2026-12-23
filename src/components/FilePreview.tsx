@@ -4,6 +4,7 @@ import { createTrackedObjectUrl, downloadFile, revokeTrackedObjectUrl } from '..
 import { bytesToBase64 } from '../core/bytes';
 import { formatBytes } from '../core/codec';
 import type { IntegrityResult } from '../core/integrity';
+import { inspectMediaBytes } from '../core/mediaForensics';
 import type { GenerationBrief } from '../core/videoBrief';
 import type { VideoScriptInfo } from '../core/videoScript';
 import type { FileCategory } from '../types/vault';
@@ -90,6 +91,7 @@ export interface FilePreviewProps {
   sandboxNoticeDismissed?: boolean;
   onDismissSandboxNotice?: () => void;
   onNotify?: (text: string) => void;
+  onBytesChange?: (nextBytes: Uint8Array) => void;
 }
 
 function PreviewBody({
@@ -105,6 +107,7 @@ function PreviewBody({
   sandboxNoticeDismissed = false,
   onDismissSandboxNotice = () => {},
   onNotify,
+  onBytesChange,
 }: FilePreviewProps) {
   const kind = useMemo(
     () => resolvePreviewKind(mimeType, filename, category, brief, videoScript),
@@ -150,6 +153,11 @@ function PreviewBody({
     return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   }, [bytes, isTextLike]);
 
+  const videoForensics = useMemo(() => {
+    if (kind !== 'video') return null;
+    return inspectMediaBytes(bytes, mimeType);
+  }, [kind, bytes, mimeType]);
+
   const renderPrimaryPreview = () => {
     switch (kind) {
       case 'storyboard':
@@ -174,6 +182,7 @@ function PreviewBody({
               noticeDismissed={sandboxNoticeDismissed}
               onDismissNotice={onDismissSandboxNotice}
               onNotify={onNotify}
+              onCodeChange={onBytesChange ? (next) => onBytesChange(new TextEncoder().encode(next)) : undefined}
             />
           </ErrorBoundary>
         );
@@ -187,6 +196,7 @@ function PreviewBody({
               noticeDismissed={sandboxNoticeDismissed}
               onDismissNotice={onDismissSandboxNotice}
               onNotify={onNotify}
+              onCodeChange={onBytesChange ? (next) => onBytesChange(new TextEncoder().encode(next)) : undefined}
             />
           </ErrorBoundary>
         );
@@ -287,7 +297,7 @@ function PreviewBody({
         ) : null;
       case 'video':
         return objectUrl ? (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <video
               controls
               playsInline
@@ -297,13 +307,67 @@ function PreviewBody({
               onLoadedData={() => setVideoError(false)}
               className="w-full max-h-96 rounded-[6px] border border-[var(--border)] bg-[#0e0f11]"
             />
-            {videoError && (
-              <div className="p-3 rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] text-xs text-[var(--warn)] flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>
-                  Your browser could not decode this video inline (it may be truncated or use a codec not supported by this browser). You can still download the restored file and play it locally.
-                </span>
+            {(videoError || (videoForensics && (videoForensics.truncated || !videoForensics.hasMoov && videoForensics.container === 'mp4'))) && (
+              <div className="p-3 rounded-[6px] border border-[var(--warn-border)] bg-[var(--warn-bg)] text-xs text-[var(--warn)] space-y-1.5">
+                <div className="font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {videoForensics?.diagnosis
+                      ? 'Video playback issue detected'
+                      : 'Your browser could not decode this video inline'}
+                  </span>
+                </div>
+                <p className="text-[var(--text)] leading-relaxed">
+                  {videoForensics?.diagnosis ||
+                    'It may be truncated or use a codec not supported by this browser. Download the restored file and play it locally (e.g. VLC).'}
+                </p>
+                {videoForensics && videoForensics.warnings.length > 0 && (
+                  <ul className="list-disc list-inside text-[11px] text-[var(--text-muted)] space-y-0.5">
+                    {videoForensics.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
+            )}
+            {videoForensics && videoForensics.container !== 'unknown' && (
+              <dl className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                <div className="p-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)]">
+                  <dt className="text-[10px] uppercase tracking-wide text-[var(--text-subtle)]">Container</dt>
+                  <dd className="font-mono-data text-[var(--text)] mt-0.5">{videoForensics.brandLabel || videoForensics.container.toUpperCase()}</dd>
+                </div>
+                <div className="p-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)]">
+                  <dt className="text-[10px] uppercase tracking-wide text-[var(--text-subtle)]">Video codec</dt>
+                  <dd className="font-mono-data text-[var(--text)] mt-0.5">{videoForensics.videoCodec || '—'}</dd>
+                </div>
+                <div className="p-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)]">
+                  <dt className="text-[10px] uppercase tracking-wide text-[var(--text-subtle)]">Audio codec</dt>
+                  <dd className="font-mono-data text-[var(--text)] mt-0.5">{videoForensics.audioCodec || '—'}</dd>
+                </div>
+                <div className="p-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)]">
+                  <dt className="text-[10px] uppercase tracking-wide text-[var(--text-subtle)]">Index (moov)</dt>
+                  <dd className={`font-mono-data mt-0.5 ${videoForensics.hasMoov ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>
+                    {videoForensics.container === 'mp4'
+                      ? videoForensics.hasMoov
+                        ? videoForensics.fastStart ? 'Present (fast-start)' : 'Present'
+                        : 'Missing'
+                      : 'N/A'}
+                  </dd>
+                </div>
+                {(videoForensics.resolution || videoForensics.durationSeconds) && (
+                  <div className="p-2 rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] col-span-2 sm:col-span-4 flex flex-wrap gap-x-4 gap-y-1 font-mono-data text-[var(--text-muted)]">
+                    {videoForensics.resolution && (
+                      <span>Resolution: {videoForensics.resolution.width}×{videoForensics.resolution.height}</span>
+                    )}
+                    {videoForensics.durationSeconds !== undefined && (
+                      <span>Duration: {videoForensics.durationSeconds}s</span>
+                    )}
+                    {videoForensics.atoms.length > 0 && (
+                      <span>Atoms: {videoForensics.atoms.slice(0, 8).map((a) => `${a.type}${a.truncated ? '!' : ''}`).join(' → ')}</span>
+                    )}
+                  </div>
+                )}
+              </dl>
             )}
           </div>
         ) : null;
