@@ -42,8 +42,7 @@ const DRAFT_KEY = 'tv-restore-draft-v2';
 const MAX_DRAFT_CHARS = 150_000;
 const MAX_UNDO_CHARS = 150_000;
 const MAX_UNDO_ENTRIES = 10;
-const MAX_TEXTAREA_CHARS = 500_000;
-const MAX_UPLOAD_BYTES = 120 * 1024 * 1024; // 120 MB safety guard for browser memory
+const MAX_TEXTAREA_CHARS = 500_000; // Above this, switch to the unlimited paste buffer so the DOM stays fast
 
 interface TextToFileTabProps {
   seedId?: number;
@@ -101,6 +100,7 @@ export function TextToFileTab({
   const [batchFiles, setBatchFiles] = useState<Array<{ filename: string; bytes: Uint8Array; sha: string }>>([]);
   const [dragActive, setDragActive] = useState(false);
   const [restoredIntegrity, setRestoredIntegrity] = useState<IntegrityResult | undefined>(undefined);
+  const [appendDraft, setAppendDraft] = useState('');
 
   const activeCandidate = candidates.find((c) => c.id === selectedId) || candidates[0] || null;
 
@@ -149,9 +149,9 @@ export function TextToFileTab({
       largeTextRef.current = next;
       setLargeMeta({
         length: next.length,
-        label: `Large text loaded (${formatBytes(next.length)})`,
-        head: next.slice(0, 600),
-        tail: next.slice(-240),
+        label: `Unlimited paste buffer (${next.length.toLocaleString()} chars · ${formatBytes(next.length)})`,
+        head: next.slice(0, 800),
+        tail: next.slice(-400),
       });
       setRawText('');
       setUndoStack([]);
@@ -178,6 +178,17 @@ export function TextToFileTab({
       applyInputText(next, true);
     },
     [applyInputText],
+  );
+
+  const appendToBuffer = useCallback(
+    (chunk: string) => {
+      if (!chunk) return;
+      const combined = (largeTextRef.current || rawText) + chunk;
+      applyInputText(combined, false);
+      setAppendDraft('');
+      return combined;
+    },
+    [applyInputText, rawText],
   );
 
   const verifyCandidate = useCallback(
@@ -327,6 +338,7 @@ export function TextToFileTab({
     setFetchError(null);
     setBatchFiles([]);
     setDraftBanner(null);
+    setAppendDraft('');
     if (fileRef.current) fileRef.current.value = '';
     try {
       localStorage.removeItem(DRAFT_KEY);
@@ -383,10 +395,6 @@ export function TextToFileTab({
   }, [onNotify]);
 
   const handleUpload = async (file: File) => {
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setNotice(`File is ${formatBytes(file.size)}, which exceeds the safe browser memory limit (${formatBytes(MAX_UPLOAD_BYTES)}). Next step: split the file into smaller archives.`);
-      return;
-    }
     if (file.name.toLowerCase().endsWith('.zip')) {
       try {
         const buf = new Uint8Array(await file.arrayBuffer());
@@ -539,7 +547,7 @@ export function TextToFileTab({
             value={() => largeTextRef.current || rawText}
             label="Copy all"
             onCopied={onNotify}
-            disabled={(!rawText && !largeTextRef.current) || Boolean(largeMeta && largeMeta.length > 5_000_000)}
+            disabled={!rawText && !largeTextRef.current}
           />
         </div>
 
@@ -590,31 +598,103 @@ export function TextToFileTab({
         <div className="flex-1 min-h-[260px] rounded-[6px] border border-[var(--border)] bg-[var(--surface-2)] p-3.5 flex flex-col gap-3">
           <div className="text-xs font-semibold text-[var(--text)]">{largeMeta.label}</div>
           <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-            Full text box editing is paused for large payloads (&gt;500 KB) to prevent mobile and browser crashes. The complete data is loaded in memory and ready to verify or restore.
+            No length limit — your full pasted payload is stored intact in memory (bounded only by device RAM) while the inline editor stays lightweight so the browser does not freeze.
           </p>
-          <pre className="flex-1 overflow-auto vault-scroll rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-2.5 font-mono-data text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-all max-h-[220px]">
+          <pre className="overflow-auto vault-scroll rounded-[4px] border border-[var(--border)] bg-[var(--surface)] p-2.5 font-mono-data text-[11px] leading-5 text-[var(--text-muted)] whitespace-pre-wrap break-all max-h-[160px]">
             {largeMeta.head}
-            {largeTextRef.current ? `\n…\n${largeMeta.tail}` : ''}
+            {largeTextRef.current ? `\n… [${(largeMeta.length - largeMeta.head.length - largeMeta.tail.length).toLocaleString()} middle chars kept intact] …\n${largeMeta.tail}` : ''}
           </pre>
-          <div className="flex flex-wrap items-center gap-2">
-            {largeTextRef.current && (
+          {largeTextRef.current && (
+            <div className="space-y-2">
+              <textarea
+                value={appendDraft}
+                onChange={(e) => setAppendDraft(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData('text/plain');
+                  if (!pasted) return;
+                  e.preventDefault();
+                  const combined = appendToBuffer(pasted);
+                  if (combined) {
+                    runDetect(combined);
+                    onNotify(`Appended ${pasted.length.toLocaleString()} chars (total ${combined.length.toLocaleString()})`, { tone: 'success' });
+                  }
+                }}
+                placeholder="Paste more text here to append (unlimited length)…"
+                aria-label="Paste or append more text"
+                rows={2}
+                className="tv-input w-full p-2 font-mono-data text-[11px] leading-4 resize-y vault-scroll"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (appendDraft) {
+                      const combined = appendToBuffer(appendDraft);
+                      if (combined) {
+                        runDetect(combined);
+                        onNotify(`Appended ${appendDraft.length.toLocaleString()} chars (total ${combined.length.toLocaleString()})`, { tone: 'success' });
+                      }
+                    } else {
+                      runDetect(largeTextRef.current);
+                    }
+                  }}
+                  className="tv-btn-primary px-3 py-1.5 text-xs font-medium"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  {appendDraft ? 'Append & detect' : 'Re-detect'}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const txt = await readClipboardText();
+                    if (!txt) {
+                      onNotify('Clipboard read blocked — press Ctrl/Cmd+V inside the append box.');
+                      return;
+                    }
+                    const combined = appendToBuffer(txt);
+                    if (combined) {
+                      runDetect(combined);
+                      onNotify(`Appended ${txt.length.toLocaleString()} chars (total ${combined.length.toLocaleString()})`, { tone: 'success' });
+                    }
+                  }}
+                  className="tv-btn-secondary px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
+                  Paste &amp; append
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fullBytes = new TextEncoder().encode(largeTextRef.current);
+                    downloadFile(fullBytes, 'restored-raw-text.txt', 'text/plain');
+                    onNotify('Downloaded full raw text buffer', { tone: 'success' });
+                  }}
+                  className="tv-btn-secondary px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  Raw .txt
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearAll}
+                  className="tv-btn-secondary px-2.5 py-1.5 text-xs font-medium"
+                >
+                  Replace all
+                </button>
+              </div>
+            </div>
+          )}
+          {!largeTextRef.current && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => runDetect(largeTextRef.current)}
-                className="tv-btn-primary px-3 py-1.5 text-xs font-medium"
+                onClick={handleClearAll}
+                className="tv-btn-secondary px-3 py-1.5 text-xs font-medium"
               >
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                Re-detect
+                Paste different text
               </button>
-            )}
-            <button
-              type="button"
-              onClick={handleClearAll}
-              className="tv-btn-secondary px-3 py-1.5 text-xs font-medium"
-            >
-              Paste different text
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       ) : (
         <textarea
@@ -627,7 +707,7 @@ export function TextToFileTab({
             const selStart = target.selectionStart ?? 0;
             const selEnd = target.selectionEnd ?? rawText.length;
             const nextText =
-              pasted.length > MAX_TEXTAREA_CHARS || (selStart === 0 && selEnd === rawText.length)
+              selStart === 0 && selEnd === rawText.length
                 ? pasted
                 : `${rawText.slice(0, selStart)}${pasted}${rawText.slice(selEnd)}`;
             e.preventDefault();
@@ -640,7 +720,7 @@ export function TextToFileTab({
               );
             }
           }}
-          placeholder="Paste anything: a TextVault archive, HTML animation, SVG, AI video-brief JSON, Data URL, Base64, Markdown, CSV, or code…"
+          placeholder="Paste anything of any length: a TextVault archive, HTML app, SVG, AI video-brief JSON, Data URL, Base64, Markdown, CSV, or code…"
           aria-label="Text input to restore"
           rows={14}
           className="tv-input w-full flex-1 min-h-[260px] p-3 font-mono-data text-xs leading-5 resize-y vault-scroll"

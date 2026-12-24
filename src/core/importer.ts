@@ -216,13 +216,35 @@ function decodeDataUrl(url: string): { bytes: Uint8Array; mimeType: string; exte
   }
 }
 
+function isBase64CharCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 43 || // +
+    code === 47 || // /
+    code === 61 || // =
+    code === 95 || // _
+    code === 45 // -
+  );
+}
+
+/** Zero-copy O(n) Base64 validator safe for arbitrarily long pasted payloads (100 MB+). */
 function looksLikeBase64(raw: string, allowShort = false): boolean {
-  const stripped = raw.replace(/\s+/g, '');
   const minLen = allowShort ? 12 : 32;
-  if (stripped.length < minLen) return false;
-  if (!/^[A-Za-z0-9+/=_-]+$/.test(stripped)) return false;
-  // Require decent alphabet variety so plain words/identifiers don't false-positive
-  return stripped.length % 4 !== 1 && (/[0-9+/=_-]/.test(stripped) || stripped.length >= 64);
+  let count = 0;
+  let hasVariety = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code === 32 || code === 10 || code === 13 || code === 9) continue;
+    if (!isBase64CharCode(code)) return false;
+    count += 1;
+    if (!hasVariety && ((code >= 48 && code <= 57) || code === 43 || code === 47 || code === 61 || code === 95 || code === 45)) {
+      hasVariety = true;
+    }
+  }
+  if (count < minLen) return false;
+  return count % 4 !== 1 && (hasVariety || count >= 64);
 }
 
 function tryDecodeRawBase64(
@@ -810,8 +832,8 @@ export function detectImportCandidates(rawInput: string, sourceFilename?: string
     }
   }
 
-  // 3. Raw Base64 (standard or URL-safe)
-  const rawB64 = cleaned.length <= 25_000_000 ? tryDecodeRawBase64(cleaned) : null;
+  // 3. Raw Base64 (standard or URL-safe — no artificial length cap)
+  const rawB64 = tryDecodeRawBase64(cleaned);
   if (rawB64) {
     const integrity = checkBinaryIntegrity(rawB64.bytes, rawB64.mimeType, rawInput.length);
     candidates.push({

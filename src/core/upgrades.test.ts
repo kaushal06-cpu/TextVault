@@ -384,4 +384,18 @@ describe('Real attached fixtures (moov-less HEVC MP4 & Varta HTML)', () => {
     const svgOnlyRes = detectImportCandidates(multiSvg);
     expect(svgOnlyRes.candidates[0]?.extension).toBe('svg');
   });
+
+  it('decodes raw Base64 payloads larger than the old 25M char cap', () => {
+    // 26M+ chars of valid Base64 starting with PNG signature bytes
+    const prefix = bytesToBase64(TINY_PNG.slice(0, 24)); // 32 chars
+    const filler = 'AAAA'.repeat(6_500_000); // 26,000,000 chars
+    const hugeB64 = prefix + filler;
+    expect(hugeB64.length).toBeGreaterThan(25_000_000);
+
+    const res = detectImportCandidates(hugeB64);
+    expect(res.status).toBe('detected');
+    expect(res.candidates[0]?.kind).toBe('raw-base64');
+    expect(res.candidates[0]?.extension).toBe('png');
+    expect(res.candidates[0]?.sizeBytes).toBeGreaterThan(19_000_000);
+  });
 });

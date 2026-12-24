@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Download,
@@ -28,7 +28,7 @@ import { prepareSvgForRender, rasterizeSvgToPngBlob } from '../../core/svgTools'
 
 type DeviceWidth = 'desktop' | 'tablet' | 'mobile';
 
-const MAX_SANDBOX_BYTES = 10 * 1024 * 1024; // 10 MB cap so full HTML pages with Base64 logos render cleanly
+const MAX_SANDBOX_BYTES = 25 * 1024 * 1024; // Soft guard before auto-rendering inline HTML/SVG
 const CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none';">`;
 
@@ -81,11 +81,16 @@ export function SandboxPreview({
   const [fullscreen, setFullscreen] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [forceRender, setForceRender] = useState(false);
   const attachInputRef = useRef<HTMLInputElement>(null);
   const [pendingAttachUrl, setPendingAttachUrl] = useState<string | null>(null);
 
+  useEffect(() => {
+    setForceRender(false);
+  }, [filename]);
+
   const byteLen = useMemo(() => new TextEncoder().encode(code).byteLength, [code]);
-  const tooLarge = byteLen > MAX_SANDBOX_BYTES;
+  const tooLarge = byteLen > MAX_SANDBOX_BYTES && !forceRender;
 
   const assetScan = useMemo(() => scanHtmlAssets(code), [code]);
 
@@ -140,8 +145,17 @@ export function SandboxPreview({
 
   if (tooLarge) {
     return (
-      <div className="p-4 rounded-[8px] border border-[var(--border)] bg-[var(--warning-soft)] text-xs text-[var(--warning)]">
-        Sandbox preview skipped: file is {(byteLen / (1024 * 1024)).toFixed(2)} MB (limit 10.00 MB). Next step: download the file or open it locally.
+      <div className="p-4 rounded-[8px] border border-[var(--border)] bg-[var(--warning-soft)] text-xs text-[var(--warning)] flex flex-wrap items-center justify-between gap-3">
+        <span>
+          Large HTML/SVG ({(byteLen / (1024 * 1024)).toFixed(2)} MB). Auto-preview is paused to keep the tab responsive — you can still download it or preview it anyway.
+        </span>
+        <button
+          type="button"
+          onClick={() => setForceRender(true)}
+          className="tv-btn-secondary px-2.5 py-1 text-xs font-medium shrink-0"
+        >
+          Preview anyway
+        </button>
       </div>
     );
   }
