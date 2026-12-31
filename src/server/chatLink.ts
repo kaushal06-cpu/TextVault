@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { readChatGptShare } from './chatgpt';
 
 const HOSTS = [
   'chatgpt.com', 'chat.openai.com', 'claude.ai', 'gemini.google.com', 'g.co', 'grok.com', 'x.com',
@@ -90,7 +91,7 @@ export async function chatLinkHandler(req: Request, res: Response) {
   }
   active++;
   try {
-    const messages = (await render(url)) ?? (await plainFetch(url));
+    const messages = (await readChatGptShare(url)) ?? (await render(url)) ?? (await plainFetch(url));
     if (!messages?.[0]?.text) throw new Error('The site did not return the chat.');
     res.json({ messages });
   } catch (err) {
