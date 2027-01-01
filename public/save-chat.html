@@ -12,18 +12,19 @@ a, button { font: inherit; padding: 8px 12px; margin-right: 8px; }
 </head>
 <body>
 <h1>Save chat bookmark</h1>
-<p>It saves the chat open in your browser as a text file, including private chats. Nothing is sent to any server.</p>
+<p>It scrolls through the chat open in your browser and saves it as a text file. Nothing is sent to any server.</p>
 <p><a id="link">Save chat</a><button id="copy">Copy bookmark code</button></p>
 <ol>
 <li>Computer: drag <b>Save chat</b> to your bookmarks bar.</li>
 <li>Android Chrome: bookmark any page, edit it, name it Save chat and paste the copied code as its URL.</li>
-<li>Open your chat in the browser (not the app) and scroll to the top so older messages load.</li>
+<li>Open your chat or share link in the browser (not the app).</li>
 <li>Click the bookmark. On Android, type Save chat in the address bar and tap the bookmark.</li>
+<li>Keep the tab open and don't touch it until the file downloads.</li>
 <li>For PDF or other formats, paste the file's text into TextVault's Import chat box.</li>
 </ol>
-<p>If messages are missing, select the chat text first, then run the bookmark: it saves your selection.</p>
+<p>If you added this bookmark before, delete it and add it again to get this version.</p>
 <script>
-function saveChat() {
+async function saveChat() {
   var host = location.hostname;
   var sites = {
     'chatgpt.com': ['[data-message-author-role]', '[data-message-author-role="user"]'],
@@ -32,30 +33,84 @@ function saveChat() {
     'grok.com': ['.message-bubble'],
     'chat.deepseek.com': ['.ds-message']
   };
-  var text = String(window.getSelection()).trim();
   var site = sites[host];
-  if (!text && site) {
-    var nodes = Array.from(document.querySelectorAll(site[0])).filter(function (n) {
+  var wait = function () { return new Promise(function (r) { setTimeout(r, 600); }); };
+  var find = function () {
+    if (!site) return [];
+    return Array.from(document.querySelectorAll(site[0])).filter(function (n) {
       return !n.parentElement.closest(site[0]);
     });
-    text = nodes.map(function (n) {
+  };
+  var scroller = function () {
+    var el = find()[0];
+    for (el = el && el.parentElement; el && el !== document.body; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
+    }
+    var best = document.scrollingElement;
+    var size = best.scrollHeight - best.clientHeight;
+    document.querySelectorAll('main, main *, div').forEach(function (d) {
+      var s = d.scrollHeight - d.clientHeight;
+      if (s > size && /auto|scroll/.test(getComputedStyle(d).overflowY)) { best = d; size = s; }
+    });
+    return best;
+  };
+  var list = [];
+  var ids = {};
+  var collect = function () {
+    var nodes = find();
+    var snap = nodes.length ? nodes.map(function (n) {
       var who = !site[1] ? 'Message' : n.matches(site[1]) ? 'You' : 'AI';
-      return who + ':\n' + n.innerText.trim();
-    }).join('\n\n');
+      var tag = n.closest('[data-message-id]');
+      return { id: tag && tag.getAttribute('data-message-id'), text: who + ':\n' + n.innerText.trim() };
+    }) : (document.querySelector('main') || document.body).innerText.split('\n').filter(Boolean).map(function (t) {
+      return { text: t };
+    });
+    var fresh = snap.filter(function (m) {
+      if (!m.id) return true;
+      if (!ids[m.id]) return true;
+      if (m.text.length > ids[m.id].text.length) ids[m.id].text = m.text;
+      return false;
+    });
+    var k = Math.min(list.length, fresh.length);
+    while (k > 0 && !fresh.slice(0, k).every(function (m, i) { return m.text === list[list.length - k + i].text; })) k--;
+    fresh.slice(k).forEach(function (m) {
+      list.push(m);
+      if (m.id) ids[m.id] = m;
+    });
+  };
+  var box = document.createElement('div');
+  box.style.cssText = 'position:fixed;top:8px;right:8px;z-index:2147483647;background:#000;color:#fff;padding:8px 12px;border-radius:6px;font:14px sans-serif';
+  document.body.appendChild(box);
+  var el = scroller();
+  var height = -1;
+  for (var i = 0; i < 60 && (el.scrollHeight !== height || el.scrollTop > 0); i++) {
+    height = el.scrollHeight;
+    el.scrollTop = 0;
+    box.textContent = 'Loading older messages…';
+    await wait();
   }
-  if (!text) {
-    var main = document.querySelector('main') || document.body;
-    text = main.innerText.trim();
-    alert('Speakers could not be separated, so the visible page text is being saved. Check the file.');
+  var done = false;
+  for (var step = 0; step < 1500 && !done; step++) {
+    collect();
+    box.textContent = 'Saving chat: ' + list.length + (find().length ? ' messages' : ' lines');
+    var before = el.scrollTop;
+    el.scrollTop = before + Math.max(200, el.clientHeight * 0.7);
+    await wait();
+    done = el.scrollTop <= before + 1;
   }
+  collect();
+  box.remove();
+  if (!done) alert('This chat is very long, so the file may stop before the end.');
+  if (!find().length) alert('Speakers could not be separated. Check the file for menus or missing parts.');
+  var body = list.map(function (m) { return m.text; }).join(find().length ? '\n\n' : '\n');
   var a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([document.title + '\n' + location.href + '\n\n' + text], { type: 'text/plain' }));
+  a.href = URL.createObjectURL(new Blob([document.title + '\n' + location.href + '\n\n' + body], { type: 'text/plain' }));
   a.download = 'chat-' + host + '.txt';
   document.body.appendChild(a);
   a.click();
   a.remove();
 }
-var code = 'javascript:(' + encodeURIComponent(saveChat.toString()) + ')()';
+var code = 'javascript:void(' + encodeURIComponent('(' + saveChat.toString() + ')()') + ')';
 document.getElementById('link').href = code;
 document.getElementById('copy').onclick = function () {
   navigator.clipboard.writeText(code).then(function () {
