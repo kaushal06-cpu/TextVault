@@ -55,6 +55,13 @@ export function ChatImport() {
     }
   };
 
+  const remove = () => {
+    setUrl('');
+    setPasted('');
+    setChat([]);
+    setNote('');
+  };
+
   const save = (content: string, ext: string, mime: string) =>
     downloadFile(new TextEncoder().encode(content), `chat.${ext}`, mime);
 
@@ -64,9 +71,17 @@ export function ChatImport() {
         <div className="tv-surface p-3.5 space-y-2.5 w-[min(92vw,370px)] max-h-[75vh] overflow-auto text-xs shadow-xl">
           <div className="font-semibold text-[var(--text)]">Import an AI chat</div>
           <input className="tv-input w-full" type="url" aria-label="Chat share link" placeholder="Paste a public share link" value={url} onChange={(e) => setUrl(e.target.value)} />
-          <button type="button" className="tv-btn-primary disabled:opacity-40" disabled={busy || !url} onClick={() => void extract()}>
-            Extract chat
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="tv-btn-primary disabled:opacity-40" disabled={busy || !url} onClick={() => void extract()}>
+              Extract chat
+            </button>
+            <button type="button" className="tv-btn-secondary disabled:opacity-40" disabled={busy || (!url && !pasted && !chat.length)} onClick={remove}>
+              Remove
+            </button>
+          </div>
+          <a className="block underline" href="/save-chat.html" target="_blank" rel="noreferrer">
+            Link not working? Use the Save chat bookmark
+          </a>
           <textarea className="tv-input w-full h-20" aria-label="Copied chat text" placeholder="Or paste the copied chat here" value={pasted} onChange={(e) => setPasted(e.target.value)} />
           <button type="button" className="tv-btn-secondary disabled:opacity-40" disabled={!pasted.trim()} onClick={() => { setChat([{ role: 'transcript', text: pasted.trim() }]); setNote('Using pasted text.'); }}>
             Use pasted text
