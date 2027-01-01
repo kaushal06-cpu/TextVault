@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
-import { chatLinkHandler } from './src/server/chatLink';
+import { chatAssetHandler, chatLinkHandler } from './src/server/chatLink';
 
 dotenv.config();
 
@@ -14,6 +14,7 @@ const PORT = Number(process.env.PORT || 3000);
 app.use(express.json({ limit: '16mb' }));
 
 app.post('/api/chat-link', chatLinkHandler);
+app.get('/api/chat-asset', chatAssetHandler);
 
 const ALLOWED_MEDIA_MIMES = new Set([
   'image/png',
