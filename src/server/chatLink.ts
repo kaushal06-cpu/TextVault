@@ -53,29 +53,8 @@ async function render(url: string) {
   }
 }
 
-async function plainFetch(start: string) {
-  let url = start;
-  for (let hop = 0; hop < 5; hop++) {
-    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(20000) });
-    const next = r.headers.get('location');
-    if (r.status >= 300 && r.status < 400 && next) {
-      url = new URL(next, url).href;
-      if (!allowed(url)) break;
-      continue;
-    }
-    if (!r.ok) break;
-    const text = (await r.text())
-      .replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, '')
-      .replace(/<\/(p|div|li|h\d|pre)>|<br\s*\/?>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&amp;/g, '&')
-      .replace(/\n\s*\n+/g, '\n\n')
-      .trim();
-    if (text.length < 200 || /just a moment|enable javascript/i.test(text.slice(0, 500))) break;
-    return [{ role: 'transcript', text }];
-  }
-  return null;
-}
+// Private chats need the owner's login, so a server only ever gets the sign-in page.
+const PRIVATE = /^https:\/\/(claude\.ai\/chat|chatgpt\.com\/c)\//;
 
 let active = 0;
 
@@ -85,14 +64,18 @@ export async function chatLinkHandler(req: Request, res: Response) {
     res.status(400).json({ error: 'Enter an https share link from a supported AI chat app.' });
     return;
   }
+  if (PRIVATE.test(url)) {
+    res.status(400).json({ error: 'This is a private chat link. Open /save-chat.html on this app and use the Save chat bookmark.' });
+    return;
+  }
   if (active >= 2) {
     res.status(429).json({ error: 'Busy. Try again in a moment.' });
     return;
   }
   active++;
   try {
-    const messages = (await readChatGptShare(url)) ?? (await render(url)) ?? (await plainFetch(url));
-    if (!messages?.[0]?.text) throw new Error('The site did not return the chat.');
+    const messages = (await readChatGptShare(url)) ?? (await render(url));
+    if (!messages?.[0]?.text) throw new Error('This link could not be read. You can use the bookmark at /save-chat.html.');
     res.json({ messages });
   } catch (err) {
     const why = err instanceof Error ? err.message : 'Unknown error';

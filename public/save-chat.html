@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Save chat bookmark</title>
+<style>
+:root { color-scheme: light dark; }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 16px; }
+a, button { font: inherit; padding: 8px 12px; margin-right: 8px; }
+</style>
+</head>
+<body>
+<h1>Save chat bookmark</h1>
+<p>It saves the chat open in your browser as a text file, including private chats. Nothing is sent to any server.</p>
+<p><a id="link">Save chat</a><button id="copy">Copy bookmark code</button></p>
+<ol>
+<li>Computer: drag <b>Save chat</b> to your bookmarks bar.</li>
+<li>Android Chrome: bookmark any page, edit it, name it Save chat and paste the copied code as its URL.</li>
+<li>Open your chat in the browser (not the app) and scroll to the top so older messages load.</li>
+<li>Click the bookmark. On Android, type Save chat in the address bar and tap the bookmark.</li>
+<li>For PDF or other formats, paste the file's text into TextVault's Import chat box.</li>
+</ol>
+<p>If messages are missing, select the chat text first, then run the bookmark: it saves your selection.</p>
+<script>
+function saveChat() {
+  var host = location.hostname;
+  var sites = {
+    'chatgpt.com': ['[data-message-author-role]', '[data-message-author-role="user"]'],
+    'claude.ai': ['[data-testid="user-message"], .font-claude-response', '[data-testid="user-message"]'],
+    'gemini.google.com': ['user-query, model-response', 'user-query'],
+    'grok.com': ['.message-bubble'],
+    'chat.deepseek.com': ['.ds-message']
+  };
+  var text = String(window.getSelection()).trim();
+  var site = sites[host];
+  if (!text && site) {
+    var nodes = Array.from(document.querySelectorAll(site[0])).filter(function (n) {
+      return !n.parentElement.closest(site[0]);
+    });
+    text = nodes.map(function (n) {
+      var who = !site[1] ? 'Message' : n.matches(site[1]) ? 'You' : 'AI';
+      return who + ':\n' + n.innerText.trim();
+    }).join('\n\n');
+  }
+  if (!text) {
+    var main = document.querySelector('main') || document.body;
+    text = main.innerText.trim();
+    alert('Speakers could not be separated, so the visible page text is being saved. Check the file.');
+  }
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([document.title + '\n' + location.href + '\n\n' + text], { type: 'text/plain' }));
+  a.download = 'chat-' + host + '.txt';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+var code = 'javascript:(' + encodeURIComponent(saveChat.toString()) + ')()';
+document.getElementById('link').href = code;
+document.getElementById('copy').onclick = function () {
+  navigator.clipboard.writeText(code).then(function () {
+    document.getElementById('copy').textContent = 'Copied';
+  });
+};
+</script>
+</body>
+</html>
